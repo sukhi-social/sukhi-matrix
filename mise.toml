@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[tools]
+erlang = "28.4.1"
+elixir = "1.20.0-otp-28"

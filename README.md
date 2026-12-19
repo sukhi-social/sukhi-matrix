@@ -11,3 +11,14 @@ Status: **import stage.** `import/` is a verbatim snapshot of the Matrix code fr
 (`origin/main` @ 38f19f9141524e3bf8868f6d387bf29298b5bed1); it does not build here yet. See [docs/MIGRATION.md](docs/MIGRATION.md).
 
 License: AGPL-3.0-or-later.
+
+## Development
+
+```sh
+mise install
+podman run -d --rm --name sukhi-matrix-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 docker.io/library/postgres:17-alpine
+mix deps.get
+mix test
+```
+
+`DATABASE_URL` overrides the default local database.
