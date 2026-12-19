@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Pdu do
+defmodule SukhiMatrix.Pdu do
   @moduledoc """
   Sealing an event this server makes: its content hash, its signature, its
   event ID. Pure — the key and the server name come in.

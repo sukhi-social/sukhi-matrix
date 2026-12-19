@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Rules.Sara do
+defmodule SukhiMatrix.Rules.Sara do
   @moduledoc """
-  The rules written in sara (sara/matrix), behind `SukhiFedi.Matrix.Rules`.
+  The rules written in sara (sara/matrix), behind `SukhiMatrix.Rules`.
 
   The binary is sara/matrix/runtime, compiled from the C in the repository
   (`gen/serve.c`, `cc.sh`); `MATRIX_SARA_BIN` names it. It reads one JSON
@@ -14,12 +14,12 @@ defmodule SukhiFedi.Matrix.Rules.Sara do
   that exits, stops the binary — it is started again for the next question —
   and the question gets an error, never an "allowed".
 
-  As a shadow it is asked in line with the primary (`SukhiFedi.Backend`), so a
+  As a shadow it is asked in line with the primary (`SukhiMatrix.Rules`), so a
   slow answer slows the event by up to `@timeout_ms`; in stage 2 only this
   server's own users send events, and the shadow is off unless the binary is
   named.
   """
-  @behaviour SukhiFedi.Matrix.Rules
+  @behaviour SukhiMatrix.Rules
 
   use GenServer
 
@@ -31,17 +31,24 @@ defmodule SukhiFedi.Matrix.Rules.Sara do
 
   @doc "The binary, or nil when this node does not run it."
   @spec bin() :: String.t() | nil
-  def bin, do: Application.get_env(:sukhi_fedi, :matrix_sara_bin)
+  def bin, do: Application.get_env(:sukhi_matrix, :matrix_sara_bin)
 
-  @impl SukhiFedi.Matrix.Rules
+  @impl SukhiMatrix.Rules
   def check(event, state) do
     request = %{"check" => event, "auth" => Map.values(state)}
 
     case ask(request) do
-      {:ok, %{"allowed" => true}} -> :allowed
-      {:ok, %{"rejected" => reason}} when is_binary(reason) -> :rejected
-      {:ok, %{"error" => reason}} -> raise ArgumentError, "sara could not read the check: #{reason}"
-      {:error, reason} -> raise RuntimeError, "sara did not answer: #{inspect(reason)}"
+      {:ok, %{"allowed" => true}} ->
+        :allowed
+
+      {:ok, %{"rejected" => reason}} when is_binary(reason) ->
+        :rejected
+
+      {:ok, %{"error" => reason}} ->
+        raise ArgumentError, "sara could not read the check: #{reason}"
+
+      {:error, reason} ->
+        raise RuntimeError, "sara did not answer: #{inspect(reason)}"
     end
   end
 
@@ -74,7 +81,10 @@ defmodule SukhiFedi.Matrix.Rules.Sara do
         {:reply, decode(answer), st}
 
       {:exit, status} ->
-        Logger.warning("matrix sara rules exited with status #{status}; started again on the next question")
+        Logger.warning(
+          "matrix sara rules exited with status #{status}; started again on the next question"
+        )
+
         {:reply, {:error, {:exit, status}}, %{st | port: nil}}
 
       :timeout ->
@@ -85,7 +95,9 @@ defmodule SukhiFedi.Matrix.Rules.Sara do
 
   # An exit while no question was waiting: started again on the next one.
   @impl GenServer
-  def handle_info({port, {:exit_status, _}}, %{port: port} = st), do: {:noreply, %{st | port: nil}}
+  def handle_info({port, {:exit_status, _}}, %{port: port} = st),
+    do: {:noreply, %{st | port: nil}}
+
   def handle_info(_msg, st), do: {:noreply, st}
 
   defp await_line(port, buf, deadline) do
@@ -109,7 +121,12 @@ defmodule SukhiFedi.Matrix.Rules.Sara do
 
   defp ensure_port(%{port: nil, bin: bin} = st) do
     port =
-      Port.open({:spawn_executable, bin}, [:binary, :exit_status, :use_stdio, {:line, @line_bytes}])
+      Port.open({:spawn_executable, bin}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        {:line, @line_bytes}
+      ])
 
     %{st | port: port}
   end

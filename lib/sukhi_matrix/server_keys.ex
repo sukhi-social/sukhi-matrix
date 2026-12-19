@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.ServerKeys do
+defmodule SukhiMatrix.ServerKeys do
   @moduledoc """
   The one door to the ed25519 keys this server signs Matrix with.
 
@@ -22,8 +22,8 @@ defmodule SukhiFedi.Matrix.ServerKeys do
   import Ecto.Query, only: [from: 2]
 
   alias Polyjuice.Util.Ed25519.SigningKey
-  alias SukhiFedi.AccountRepo
-  alias SukhiFedi.Schema.MatrixServerKey
+  alias SukhiMatrix.Repo
+  alias SukhiMatrix.Schema.ServerKey
 
   @cache {__MODULE__, :keys}
 
@@ -35,7 +35,7 @@ defmodule SukhiFedi.Matrix.ServerKeys do
   @key_alphabet ~c"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
   @typedoc "What the endpoints need: the key we sign with, and the retired ones."
-  @type keys :: %{current: MatrixServerKey.t(), old: [MatrixServerKey.t()]}
+  @type keys :: %{current: ServerKey.t(), old: [ServerKey.t()]}
 
   @doc "The key we sign with, as polyjuice_util takes it. Made on first use."
   @spec signing_key() :: SigningKey.t()
@@ -44,7 +44,7 @@ defmodule SukhiFedi.Matrix.ServerKeys do
   @doc "The signed key document for `GET /_matrix/key/v2/server`."
   @spec document() :: map()
   def document do
-    document(SukhiFedi.Matrix.server_name(), keys(), System.system_time(:millisecond))
+    document(SukhiMatrix.server_name(), keys(), System.system_time(:millisecond))
   end
 
   @doc """
@@ -61,7 +61,10 @@ defmodule SukhiFedi.Matrix.ServerKeys do
       "old_verify_keys" =>
         Map.new(old, fn key ->
           {key.key_id,
-           %{"key" => key.public_key, "expired_ts" => DateTime.to_unix(key.expired_at, :millisecond)}}
+           %{
+             "key" => key.public_key,
+             "expired_ts" => DateTime.to_unix(key.expired_at, :millisecond)
+           }}
         end)
     }
 
@@ -73,11 +76,11 @@ defmodule SukhiFedi.Matrix.ServerKeys do
   A fresh key row (not stored): a random seed, its public half, and a key id
   `ed25519:<6 letters>` (the spec allows `[a-zA-Z0-9_]` after the colon).
   """
-  @spec new_key() :: MatrixServerKey.t()
+  @spec new_key() :: ServerKey.t()
   def new_key do
     {public, seed} = :crypto.generate_key(:eddsa, :ed25519)
 
-    %MatrixServerKey{
+    %ServerKey{
       key_id: "ed25519:" <> random_version(6),
       signing_seed: seed,
       public_key: Base.encode64(public, padding: false)
@@ -106,25 +109,25 @@ defmodule SukhiFedi.Matrix.ServerKeys do
 
   defp load do
     current = current_row() || make_current()
-    old = AccountRepo.all(from(k in MatrixServerKey, where: is_nil(k.slot), order_by: k.created_at))
+    old = Repo.all(from(k in ServerKey, where: is_nil(k.slot), order_by: k.created_at))
     %{current: current, old: old}
   end
 
-  defp current_row, do: AccountRepo.get_by(MatrixServerKey, slot: "current")
+  defp current_row, do: Repo.get_by(ServerKey, slot: "current")
 
   # Two nodes may get here at once; the unique slot keeps one row, and both
   # read back the one that won.
   defp make_current do
     {:ok, _} =
-      AccountRepo.insert(%{new_key() | slot: "current"},
+      Repo.insert(%{new_key() | slot: "current"},
         on_conflict: :nothing,
         conflict_target: :slot
       )
 
-    %MatrixServerKey{} = current_row()
+    %ServerKey{} = current_row()
   end
 
-  defp to_signing_key(%MatrixServerKey{key_id: "ed25519:" <> version, signing_seed: seed})
+  defp to_signing_key(%ServerKey{key_id: "ed25519:" <> version, signing_seed: seed})
        when byte_size(seed) == 32,
        do: SigningKey.from_base64(Base.encode64(seed, padding: false), version)
 

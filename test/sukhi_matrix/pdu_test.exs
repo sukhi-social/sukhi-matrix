@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.PduTest do
+defmodule SukhiMatrix.PduTest do
   # Sealing events: the spec's own example (Appendices, "Signing events")
   # under a room version that keeps `origin`, and the same steps under room
   # version 11, whose redaction leaves out `origin` and the content.
@@ -8,7 +8,7 @@ defmodule SukhiFedi.Matrix.PduTest do
   use ExUnit.Case, async: true
 
   alias Polyjuice.Util.Ed25519.SigningKey
-  alias SukhiFedi.Matrix.Pdu
+  alias SukhiMatrix.Pdu
 
   @seed "YJDBA9Xnr2sVqXD9Vj7XVUnmFZcZrlw8Md7kMW+3XA1"
 

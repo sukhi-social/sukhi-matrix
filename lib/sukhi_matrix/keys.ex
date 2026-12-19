@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Keys do
+defmodule SukhiMatrix.Keys do
   @moduledoc """
   What a key a client uploads for end-to-end encryption must be, before it
-  is kept (`SukhiFedi.Matrix.Client.Keys` asks here, and nothing behind it
+  is kept (`SukhiMatrix.Client.Keys` asks here, and nothing behind it
   asks again). Pure functions: no store.
 
   The server never reads anyone's messages; it keeps public keys and hands
@@ -34,13 +34,26 @@ defmodule SukhiFedi.Matrix.Keys do
     ed25519 = get_in(keys, ["keys", "ed25519:" <> device_id])
 
     cond do
-      keys["user_id"] != user_id -> {:error, "device_keys.user_id is not yours"}
-      keys["device_id"] != device_id -> {:error, "device_keys.device_id is not this device"}
-      not strings?(keys["algorithms"]) -> {:error, "device_keys.algorithms must be a list of strings"}
-      not key_map?(keys["keys"]) -> {:error, "device_keys.keys must map key IDs to keys"}
-      not is_binary(ed25519) -> {:error, "device_keys has no ed25519 key for this device"}
-      not signed?(keys, user_id, ed25519, device_id) -> {:error, "device_keys is not signed by its own key"}
-      true -> :ok
+      keys["user_id"] != user_id ->
+        {:error, "device_keys.user_id is not yours"}
+
+      keys["device_id"] != device_id ->
+        {:error, "device_keys.device_id is not this device"}
+
+      not strings?(keys["algorithms"]) ->
+        {:error, "device_keys.algorithms must be a list of strings"}
+
+      not key_map?(keys["keys"]) ->
+        {:error, "device_keys.keys must map key IDs to keys"}
+
+      not is_binary(ed25519) ->
+        {:error, "device_keys has no ed25519 key for this device"}
+
+      not signed?(keys, user_id, ed25519, device_id) ->
+        {:error, "device_keys is not signed by its own key"}
+
+      true ->
+        :ok
     end
   end
 
@@ -64,7 +77,11 @@ defmodule SukhiFedi.Matrix.Keys do
   @spec cross_signing_key(term(), String.t(), String.t()) :: {:ok, String.t()} | error()
   def cross_signing_key(%{} = key, user_id, usage) when usage in @usages do
     with :ok <- check(key["user_id"] == user_id, "#{usage}_key.user_id is not yours"),
-         :ok <- check(is_list(key["usage"]) and usage in key["usage"], "#{usage}_key.usage must include #{usage}") do
+         :ok <-
+           check(
+             is_list(key["usage"]) and usage in key["usage"],
+             "#{usage}_key.usage must include #{usage}"
+           ) do
       case key["keys"] do
         %{} = keys when map_size(keys) == 1 ->
           case Enum.at(keys, 0) do
@@ -128,8 +145,11 @@ defmodule SukhiFedi.Matrix.Keys do
   @spec signatures_by(map(), String.t()) :: %{String.t() => String.t()}
   def signatures_by(object, user_id) do
     case get_in(object, ["signatures", user_id]) do
-      %{} = sigs -> for {"ed25519:" <> name, sig} <- sigs, is_binary(sig), into: %{}, do: {name, sig}
-      _ -> %{}
+      %{} = sigs ->
+        for {"ed25519:" <> name, sig} <- sigs, is_binary(sig), into: %{}, do: {name, sig}
+
+      _ ->
+        %{}
     end
   end
 
@@ -138,7 +158,12 @@ defmodule SukhiFedi.Matrix.Keys do
   def add_signature(object, user_id, key_name, signature) do
     sigs = Map.get(object, "signatures") || %{}
     mine = Map.get(sigs, user_id) || %{}
-    Map.put(object, "signatures", Map.put(sigs, user_id, Map.put(mine, "ed25519:" <> key_name, signature)))
+
+    Map.put(
+      object,
+      "signatures",
+      Map.put(sigs, user_id, Map.put(mine, "ed25519:" <> key_name, signature))
+    )
   end
 
   @doc """

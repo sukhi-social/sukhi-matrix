@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.RulesTest do
+defmodule SukhiMatrix.RulesTest do
   # "May this event enter the room?" for rooms of this server's own users
   # (plan §4, stage 2), asked of polyjuice_util (the primary) and, where a C
   # compiler can build sara/matrix/runtime, of the sara rules (the shadow).
   # Both must give the same answer to every question here.
   use ExUnit.Case, async: true
 
-  alias SukhiFedi.Matrix.Rules
+  alias SukhiMatrix.Rules
 
   @alice "@alice:sukhi.social"
   @bob "@bob:sukhi.social"
@@ -54,8 +54,13 @@ defmodule SukhiFedi.Matrix.RulesTest do
       Rules.state_of([
         create,
         ev.("$ma", "m.room.member", @alice, %{"membership" => "join"}, @alice),
-        ev.("$pl", "m.room.power_levels", @alice,
-          %{"users" => users, "state_default" => 50, "events_default" => 0}, ""),
+        ev.(
+          "$pl",
+          "m.room.power_levels",
+          @alice,
+          %{"users" => users, "state_default" => 50, "events_default" => 0},
+          ""
+        ),
         ev.("$jr", "m.room.join_rules", @alice, %{"join_rule" => join_rule}, "")
       ])
 
@@ -107,7 +112,9 @@ defmodule SukhiFedi.Matrix.RulesTest do
 
   test "the facade asks the primary" do
     {state, ev} = room("11")
-    assert Rules.check(ev.("$m", "m.room.message", @alice, %{"body" => "hi"}, nil), state) == :allowed
+
+    assert Rules.check(ev.("$m", "m.room.message", @alice, %{"body" => "hi"}, nil), state) ==
+             :allowed
   end
 
   describe "the sara rules" do
@@ -160,7 +167,7 @@ defmodule SukhiFedi.Matrix.RulesTest do
   # Once per version of the C; without a C compiler the sara tests have
   # nothing to ask.
   defp build_sara do
-    runtime = Path.expand("../sara/matrix/runtime", File.cwd!())
+    runtime = Path.expand("sara/matrix/runtime", File.cwd!())
     c = File.read!(Path.join(runtime, "gen/serve.c"))
     out = Path.join(System.tmp_dir!(), "sukhi-matrix-sara-#{:erlang.phash2(c)}")
 

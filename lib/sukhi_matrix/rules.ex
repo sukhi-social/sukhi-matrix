@@ -1,29 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Rules do
+defmodule SukhiMatrix.Rules do
   @moduledoc """
   The one place that answers "may this event enter the room?"
   (docs/MATRIX_POLYJUICE_PLAN.ja.md §3).
 
   Every event a room takes in — one we build for a local user, and later one
-  that comes from another server — is checked here and nowhere else. Two
-  implementations answer, through the `:matrix_rules` seam of
-  `SukhiFedi.Backend`:
-
-    * `SukhiFedi.Matrix.Rules.Polyjuice` — `polyjuice_util`'s auth rules. The
-      primary in stage 2: its answer is the one used.
-    * `SukhiFedi.Matrix.Rules.Sara` — the rules written in sara, run as a
-      resident process (sara/matrix/runtime). A shadow in stage 2: asked the
-      same question when `MATRIX_SARA_BIN` names the binary, its disagreements
-      logged, its answer never used. It becomes the primary in stage 3, once
-      the shadow has been quiet, because state resolution is sara's and
-      "may it enter" must be decided in one place.
+  that comes from another server — is checked here and nowhere else.
+  `SukhiMatrix.Rules.Polyjuice` (`polyjuice_util`'s auth rules) answers.
+  `SukhiMatrix.Rules.Sara`, the rules written in sara, is a shadow when
+  `MATRIX_SARA_BIN` names its binary: asked the same question, its
+  disagreements logged, its answer never used. It becomes the primary with
+  state resolution, once the shadow has been quiet.
 
   What comes in has already passed the edge: the event's shape, its hashes
   and signatures, and that its `auth_events` are the right ones. The rules
   see only the event and the state it is checked against.
   """
 
-  alias SukhiFedi.Backend
+  alias SukhiMatrix.Rules.Sara
+  alias SukhiMatrix.Rules.Polyjuice, as: Primary
+
+  require Logger
 
   @typedoc "A PDU, as a map of its JSON (with `event_id` from room version 3 on)."
   @type event :: map()
@@ -38,8 +35,28 @@ defmodule SukhiFedi.Matrix.Rules do
 
   @doc "May `event` enter, checked against `state`? The primary's answer."
   @spec check(event(), state()) :: verdict()
-  def check(event, state) when is_map(event) and is_map(state),
-    do: Backend.call(:matrix_rules, :check, [event, state])
+  def check(event, state) when is_map(event) and is_map(state) do
+    answer = Primary.check(event, state)
+    if Sara.bin(), do: shadow(event, state, answer)
+    answer
+  end
+
+  # The shadow never changes the answer, whatever it says or raises. The log
+  # carries a hash of the question, never the event: it is someone's post.
+  defp shadow(event, state, answer) do
+    case Sara.check(event, state) do
+      ^answer ->
+        :ok
+
+      other ->
+        Logger.warning(
+          "sara rules disagree: primary #{answer}, sara #{other}, " <>
+            "question #{:erlang.phash2({event, state})}"
+        )
+    end
+  catch
+    kind, _reason -> Logger.warning("sara rules failed (#{kind})")
+  end
 
   @doc """
   The room version an event is checked under: from the create event (the
@@ -63,7 +80,9 @@ defmodule SukhiFedi.Matrix.Rules do
   defp supported("1"), do: :error
 
   defp supported(version) do
-    if version in Polyjuice.Util.RoomVersion.supported_versions(), do: {:ok, version}, else: :error
+    if version in Polyjuice.Util.RoomVersion.supported_versions(),
+      do: {:ok, version},
+      else: :error
   end
 
   @doc "The state as `{type, state_key} => event`, from a list of state events."

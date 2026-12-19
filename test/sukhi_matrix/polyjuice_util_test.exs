@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.PolyjuiceUtilTest do
+defmodule SukhiMatrix.PolyjuiceUtilTest do
   # polyjuice_util is pinned to a repository commit, not a hex release
   # (docs/MATRIX_POLYJUICE_PLAN.ja.md §1.1). These hold it to the answers the
   # Matrix spec gives (Appendices: canonical JSON, signing JSON), so a move of

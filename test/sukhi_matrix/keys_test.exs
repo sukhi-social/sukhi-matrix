@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.KeysTest do
+defmodule SukhiMatrix.KeysTest do
   # What an uploaded key must be: pure, no store.
   use ExUnit.Case, async: true
 
   alias Polyjuice.Util.Ed25519.SigningKey
-  alias SukhiFedi.Matrix.Keys
+  alias SukhiMatrix.Keys
 
   @alice "@alice:sukhi.social"
 
@@ -14,7 +14,13 @@ defmodule SukhiFedi.Matrix.KeysTest do
   end
 
   defp sign(object, user, seed, name) do
-    {:ok, signed} = Polyjuice.Util.JSON.sign(object, user, SigningKey.from_base64(Base.encode64(seed, padding: false), name))
+    {:ok, signed} =
+      Polyjuice.Util.JSON.sign(
+        object,
+        user,
+        SigningKey.from_base64(Base.encode64(seed, padding: false), name)
+      )
+
     signed
   end
 
@@ -23,7 +29,7 @@ defmodule SukhiFedi.Matrix.KeysTest do
       "user_id" => user,
       "device_id" => device,
       "algorithms" => ["m.olm.v1.curve25519-aes-sha2", "m.megolm.v1.aes-sha2"],
-      "keys" => %{"curve25519:" <> device => "curvecurvecurve", "ed25519:" <> device => pub}
+      "keys" => %{("curve25519:" <> device) => "curvecurvecurve", ("ed25519:" <> device) => pub}
     }
   end
 
@@ -40,18 +46,31 @@ defmodule SukhiFedi.Matrix.KeysTest do
 
     # signed by another key than the one it holds
     {_, other} = keypair()
-    assert {:error, _} = Keys.device_keys(device_keys(@alice, "PHONE", pair) |> sign(@alice, other, "PHONE"), @alice, "PHONE")
+
+    assert {:error, _} =
+             Keys.device_keys(
+               device_keys(@alice, "PHONE", pair) |> sign(@alice, other, "PHONE"),
+               @alice,
+               "PHONE"
+             )
   end
 
   test "a cross-signing key holds one ed25519 key, named by itself" do
     {pub, _} = keypair()
-    key = %{"user_id" => @alice, "usage" => ["master"], "keys" => %{"ed25519:" <> pub => pub}}
+    key = %{"user_id" => @alice, "usage" => ["master"], "keys" => %{("ed25519:" <> pub) => pub}}
 
     assert {:ok, ^pub} = Keys.cross_signing_key(key, @alice, "master")
     assert ^pub = Keys.public_key(key)
     assert {:error, _} = Keys.cross_signing_key(key, @alice, "self_signing")
     assert {:error, _} = Keys.cross_signing_key(key, "@bob:sukhi.social", "master")
-    assert {:error, _} = Keys.cross_signing_key(%{key | "keys" => %{"ed25519:other" => pub}}, @alice, "master")
+
+    assert {:error, _} =
+             Keys.cross_signing_key(
+               %{key | "keys" => %{"ed25519:other" => pub}},
+               @alice,
+               "master"
+             )
+
     assert {:error, _} = Keys.cross_signing_key(%{key | "keys" => %{}}, @alice, "master")
   end
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.ServerKeysTest do
+defmodule SukhiMatrix.ServerKeysTest do
   use ExUnit.Case, async: true
 
   alias Polyjuice.Util.Ed25519.VerifyKey
-  alias SukhiFedi.Matrix.ServerKeys
+  alias SukhiMatrix.ServerKeys
 
   @now 1_765_700_000_000
   @day 24 * 60 * 60 * 1000

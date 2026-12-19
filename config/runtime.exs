@@ -13,3 +13,12 @@ url =
     raise "DATABASE_URL is required"
 
 config :sukhi_matrix, SukhiMatrix.Repo, url: url
+
+# sukhi's domain. It is in every Matrix ID and signature: never change it.
+server_name =
+  System.get_env("MATRIX_SERVER_NAME") ||
+    if(config_env() == :prod, do: raise("MATRIX_SERVER_NAME is required"), else: "sukhi.social")
+
+config :sukhi_matrix,
+  server_name: server_name,
+  matrix_sara_bin: System.get_env("MATRIX_SARA_BIN")

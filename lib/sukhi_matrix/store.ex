@@ -1,22 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Store do
+defmodule SukhiMatrix.Store do
   @moduledoc """
-  The one door to the Matrix rooms in the store (`SukhiFedi.Repo`): the rooms,
-  their events and their current state (`SukhiFedi.Views.MatrixRoom`,
-  `MatrixEvent`, `MatrixState`), and what local users keep for themselves
-  (`MatrixAccountData`).
+  The one door to the Matrix rooms in the store (`SukhiMatrix.Repo`): the rooms,
+  their events and their current state (`SukhiMatrix.Schema.Room`,
+  `Event`, `State`), and what local users keep for themselves
+  (`AccountData`).
 
   It writes only what it is given: whether an event may enter is decided
-  before, by `SukhiFedi.Matrix.Rules`, and the events of one room are written
-  by one process at a time (`SukhiFedi.Matrix.Room`), so a room's current
+  before, by `SukhiMatrix.Rules`, and the events of one room are written
+  by one process at a time (`SukhiMatrix.Room`), so a room's current
   state is read and then written without anyone in between. A batch of events
   and the state it changes is one atomic write.
   """
 
   import Ecto.Query
 
-  alias SukhiFedi.Repo
-  alias SukhiFedi.Views.{MatrixAccountData, MatrixEvent, MatrixRoom, MatrixState}
+  alias SukhiMatrix.Repo
+  alias SukhiMatrix.Schema.{AccountData, Event, Room, State}
 
   @typedoc "An event as a map of its JSON, with its `event_id`."
   @type pdu :: map()
@@ -27,7 +27,7 @@ defmodule SukhiFedi.Matrix.Store do
   """
   @spec create_room(String.t(), String.t(), String.t(), [pdu()]) :: :ok | {:error, term()}
   def create_room(room_id, version, creator, [_ | _] = pdus) do
-    room = MatrixRoom.changeset(%MatrixRoom{}, %{room_id: room_id, version: version, creator: creator})
+    room = Room.changeset(%Room{}, %{room_id: room_id, version: version, creator: creator})
 
     case write([{:insert, {:room, room}} | steps(room_id, pdus, %{}, %{})]) do
       {:error, {:room, _}} -> {:error, :exists}
@@ -40,7 +40,8 @@ defmodule SukhiFedi.Matrix.Store do
   `txns` gives the client transaction ID of an event a local client sent
   (`event_id => "device/txnId"`).
   """
-  @spec append(String.t(), [pdu()], %{optional(String.t()) => String.t()}) :: :ok | {:error, term()}
+  @spec append(String.t(), [pdu()], %{optional(String.t()) => String.t()}) ::
+          :ok | {:error, term()}
   def append(room_id, pdus, txns \\ %{}) when is_list(pdus) do
     write(steps(room_id, pdus, state_rows(room_id, pdus), txns))
   end
@@ -71,7 +72,7 @@ defmodule SukhiFedi.Matrix.Store do
 
         case Map.fetch(rows, at) do
           {:ok, row} ->
-            {:update, {{:state, at}, MatrixState.move_changeset(row, pdu["event_id"], membership)}}
+            {:update, {{:state, at}, State.move_changeset(row, pdu["event_id"], membership)}}
 
           :error ->
             attrs = %{
@@ -82,7 +83,7 @@ defmodule SukhiFedi.Matrix.Store do
               membership: membership
             }
 
-            {:insert, {{:state, at}, MatrixState.changeset(%MatrixState{}, attrs)}}
+            {:insert, {{:state, at}, State.changeset(%State{}, attrs)}}
         end
       end)
 
@@ -90,7 +91,7 @@ defmodule SukhiFedi.Matrix.Store do
   end
 
   defp event_changeset(room_id, pdu, txn) do
-    MatrixEvent.changeset(%MatrixEvent{}, %{
+    Event.changeset(%Event{}, %{
       txn: txn,
       event_id: pdu["event_id"],
       room_id: room_id,
@@ -102,34 +103,38 @@ defmodule SukhiFedi.Matrix.Store do
     })
   end
 
-  defp membership(%{"type" => "m.room.member", "content" => %{"membership" => m}}) when is_binary(m),
-    do: m
+  defp membership(%{"type" => "m.room.member", "content" => %{"membership" => m}})
+       when is_binary(m),
+       do: m
 
   defp membership(_pdu), do: nil
 
   # The state records the given events would move.
   defp state_rows(room_id, pdus) do
-    case pdus |> Enum.filter(&is_binary(&1["state_key"])) |> Enum.map(& &1["type"]) |> Enum.uniq() do
+    case pdus
+         |> Enum.filter(&is_binary(&1["state_key"]))
+         |> Enum.map(& &1["type"])
+         |> Enum.uniq() do
       [] ->
         %{}
 
       types ->
-        from(s in MatrixState, where: s.room_id == ^room_id and s.event_type in ^types)
+        from(s in State, where: s.room_id == ^room_id and s.event_type in ^types)
         |> Repo.all()
         |> Map.new(&{{&1.event_type, &1.state_key}, &1})
     end
   end
 
   @doc "The room, or nil."
-  @spec room(String.t()) :: %MatrixRoom{} | nil
-  def room(room_id), do: Repo.one(from r in MatrixRoom, where: r.room_id == ^room_id)
+  @spec room(String.t()) :: %Room{} | nil
+  def room(room_id), do: Repo.one(from r in Room, where: r.room_id == ^room_id)
 
   @doc "The room's current state: `{type, state_key}` to its event."
   @spec state(String.t()) :: %{optional({String.t(), String.t()}) => pdu()}
   def state(room_id) do
-    ids = Repo.all(from s in MatrixState, where: s.room_id == ^room_id, select: s.event_id)
+    ids = Repo.all(from s in State, where: s.room_id == ^room_id, select: s.event_id)
 
-    from(e in MatrixEvent, where: e.event_id in ^ids)
+    from(e in Event, where: e.event_id in ^ids)
     |> Repo.all()
     |> Map.new(&{{&1.event_type, &1.state_key}, &1.pdu})
   end
@@ -137,7 +142,7 @@ defmodule SukhiFedi.Matrix.Store do
   @doc "The room's newest event, or nil: what the next event follows."
   @spec latest(String.t()) :: pdu() | nil
   def latest(room_id) do
-    from(e in MatrixEvent, where: e.room_id == ^room_id, order_by: [desc: e.id], limit: 1)
+    from(e in Event, where: e.room_id == ^room_id, order_by: [desc: e.id], limit: 1)
     |> Repo.one()
     |> case do
       nil -> nil
@@ -146,17 +151,17 @@ defmodule SukhiFedi.Matrix.Store do
   end
 
   @doc "The event, or nil."
-  @spec event(String.t()) :: %MatrixEvent{} | nil
-  def event(event_id), do: Repo.one(from e in MatrixEvent, where: e.event_id == ^event_id)
+  @spec event(String.t()) :: %Event{} | nil
+  def event(event_id), do: Repo.one(from e in Event, where: e.event_id == ^event_id)
 
   @doc """
   The event `sender` already sent to `room_id` under this transaction ID, or
   nil.
   """
-  @spec event_by_txn(String.t(), String.t(), String.t()) :: %MatrixEvent{} | nil
+  @spec event_by_txn(String.t(), String.t(), String.t()) :: %Event{} | nil
   def event_by_txn(room_id, sender, txn) do
     Repo.one(
-      from e in MatrixEvent,
+      from e in Event,
         where: e.room_id == ^room_id and e.sender == ^sender and e.txn == ^txn,
         limit: 1
     )
@@ -169,22 +174,22 @@ defmodule SukhiFedi.Matrix.Store do
   @spec memberships(String.t()) :: [{String.t(), String.t(), String.t()}]
   def memberships(user_id) do
     Repo.all(
-      from s in MatrixState,
+      from s in State,
         where: s.event_type == "m.room.member" and s.state_key == ^user_id,
         select: {s.room_id, s.membership, s.event_id}
     )
   end
 
   @doc "The events, by ID, in no order."
-  @spec events([String.t()]) :: [%MatrixEvent{}]
+  @spec events([String.t()]) :: [%Event{}]
   def events([]), do: []
-  def events(event_ids), do: Repo.all(from e in MatrixEvent, where: e.event_id in ^event_ids)
+  def events(event_ids), do: Repo.all(from e in Event, where: e.event_id in ^event_ids)
 
   @doc "The rooms `user_id` is joined to now."
   @spec joined_rooms(String.t()) :: [String.t()]
   def joined_rooms(user_id) do
     Repo.all(
-      from s in MatrixState,
+      from s in State,
         where:
           s.event_type == "m.room.member" and s.state_key == ^user_id and s.membership == "join",
         select: s.room_id
@@ -195,11 +200,11 @@ defmodule SukhiFedi.Matrix.Store do
   The events of `room_ids` stored after the record `after` (nil: from the
   start), oldest first, at most `limit`. The stream `/sync` reads.
   """
-  @spec events_after([String.t()], Ecto.UUID.t() | nil, pos_integer()) :: [%MatrixEvent{}]
+  @spec events_after([String.t()], Ecto.UUID.t() | nil, pos_integer()) :: [%Event{}]
   def events_after([], _after, _limit), do: []
 
   def events_after(room_ids, after_id, limit) do
-    from(e in MatrixEvent, where: e.room_id in ^room_ids, order_by: [asc: e.id], limit: ^limit)
+    from(e in Event, where: e.room_id in ^room_ids, order_by: [asc: e.id], limit: ^limit)
     |> since(after_id)
     |> Repo.all()
   end
@@ -208,9 +213,9 @@ defmodule SukhiFedi.Matrix.Store do
   The events of `room_id` stored before the record `before` (nil: from the
   newest), newest first, at most `limit`. What `/messages` reads backwards.
   """
-  @spec events_before(String.t(), Ecto.UUID.t() | nil, pos_integer()) :: [%MatrixEvent{}]
+  @spec events_before(String.t(), Ecto.UUID.t() | nil, pos_integer()) :: [%Event{}]
   def events_before(room_id, before_id, limit) do
-    q = from(e in MatrixEvent, where: e.room_id == ^room_id, order_by: [desc: e.id], limit: ^limit)
+    q = from(e in Event, where: e.room_id == ^room_id, order_by: [desc: e.id], limit: ^limit)
     if before_id, do: Repo.all(where(q, [e], e.id < ^before_id)), else: Repo.all(q)
   end
 
@@ -225,7 +230,7 @@ defmodule SukhiFedi.Matrix.Store do
         {:error, :not_found}
 
       event ->
-        {:ok, _} = Repo.update(MatrixEvent.redact_changeset(event, redacted_pdu))
+        {:ok, _} = Repo.update(Event.redact_changeset(event, redacted_pdu))
         :ok
     end
   end
@@ -236,10 +241,10 @@ defmodule SukhiFedi.Matrix.Store do
   A user's account data of this type, for the account (`room_id` "") or for
   one room, or nil.
   """
-  @spec account_data(String.t(), String.t(), String.t()) :: %MatrixAccountData{} | nil
+  @spec account_data(String.t(), String.t(), String.t()) :: %AccountData{} | nil
   def account_data(user_id, room_id, type) do
     Repo.one(
-      from a in MatrixAccountData,
+      from a in AccountData,
         where: a.user_id == ^user_id and a.room_id == ^room_id and a.data_type == ^type
     )
   end
@@ -249,8 +254,8 @@ defmodule SukhiFedi.Matrix.Store do
   a few dozen kinds at most, so `/sync` reads them all and keeps what is
   past its token.
   """
-  @spec account_data(String.t()) :: [%MatrixAccountData{}]
-  def account_data(user_id), do: Repo.all(from a in MatrixAccountData, where: a.user_id == ^user_id)
+  @spec account_data(String.t()) :: [%AccountData{}]
+  def account_data(user_id), do: Repo.all(from a in AccountData, where: a.user_id == ^user_id)
 
   @doc """
   Keep `content` as the user's account data of this type, in place of what
@@ -263,17 +268,28 @@ defmodule SukhiFedi.Matrix.Store do
 
     case account_data(user_id, room_id, type) do
       nil ->
-        attrs = %{user_id: user_id, room_id: room_id, data_type: type, content: content, stream: stream}
+        attrs = %{
+          user_id: user_id,
+          room_id: room_id,
+          data_type: type,
+          content: content,
+          stream: stream
+        }
 
-        case Repo.insert(MatrixAccountData.changeset(%MatrixAccountData{}, attrs)) do
-          {:ok, _} -> :ok
+        case Repo.insert(AccountData.changeset(%AccountData{}, attrs)) do
+          {:ok, _} ->
+            :ok
+
           # someone made it between the read and the insert
-          {:error, _} when tries > 1 -> put_account_data(user_id, room_id, type, content, tries - 1)
-          {:error, changeset} -> raise "account data not kept: #{inspect(changeset.errors)}"
+          {:error, _} when tries > 1 ->
+            put_account_data(user_id, room_id, type, content, tries - 1)
+
+          {:error, changeset} ->
+            raise "account data not kept: #{inspect(changeset.errors)}"
         end
 
       row ->
-        {:ok, _} = Repo.update(MatrixAccountData.content_changeset(row, content, stream))
+        {:ok, _} = Repo.update(AccountData.content_changeset(row, content, stream))
         :ok
     end
   end

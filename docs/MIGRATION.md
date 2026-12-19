@@ -20,8 +20,14 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 | `hackney ~> 4.9` vs `polyjuice_server` `hackney ~> 1.12` | conflict goes away |
 
 ## Steps
-1. mix project + Repo + CI. 2. Port store/rules/pdu/keys (no sukhi deps). 3. OIDC auth. 4. Client API. 5. Federation + pull.
+1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. OIDC auth. 4. Client API. 5. Federation + pull.
 6. In sukhi-fedi: remove `:matrix` addon, add OIDC provider, route `/_matrix/*` to sukhi-matrix. 7. Archive tacchaka-matrix with a pointer here.
+
+## Step 2 notes
+- The data lived in hosigraph in sukhi-fedi (`Ecto.Hosi`); here it is plain PostgreSQL (`priv/repo/migrations`). Everything goes through `SukhiMatrix.Store*` and `ServerKeys`.
+- `Backend` seam dropped: `Rules` calls polyjuice and shadows sara itself (`MATRIX_SARA_BIN`).
+- One-time key claims use `FOR UPDATE SKIP LOCKED` instead of `:global`.
+- **For step 4 (`/sync`):** stream order is the app-made UUIDv7. Two rooms writing at once can commit a smaller id after a larger one, and a sync token would skip it. hosigraph assigned ids at write time; Postgres needs a fix (serialize appends, or a commit-ordered sequence) before `/sync` is ported.
 
 ## Open
 - Media: own store vs sukhi upload API.

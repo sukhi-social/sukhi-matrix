@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.StoreTest do
+defmodule SukhiMatrix.StoreTest do
   # Rooms, events and the current state, on an empty store per test.
-  use SukhiFedi.ViewsCase, async: false
+  use SukhiMatrix.DataCase, async: false
 
-  alias SukhiFedi.Matrix.Store
+  alias SukhiMatrix.Store
 
   @room "!r:sukhi.social"
   @alice "@alice:sukhi.social"
   @bob "@bob:sukhi.social"
 
-  defp ev(id, type, sender, content, opts \\ []) do
+  defp ev(id, type, sender, content, opts) do
     %{
       "event_id" => id,
       "room_id" => @room,
@@ -30,7 +30,10 @@ defmodule SukhiFedi.Matrix.StoreTest do
       Store.create_room(@room, "11", @alice, [
         ev("$create", "m.room.create", @alice, %{"room_version" => "11"}, key: ""),
         member("$ma", @alice, "join", 2),
-        ev("$pl", "m.room.power_levels", @alice, %{"users" => %{@alice => 100}}, key: "", depth: 3)
+        ev("$pl", "m.room.power_levels", @alice, %{"users" => %{@alice => 100}},
+          key: "",
+          depth: 3
+        )
       ])
   end
 
@@ -39,6 +42,7 @@ defmodule SukhiFedi.Matrix.StoreTest do
 
     assert %{version: "11", creator: @alice} = Store.room(@room)
     state = Store.state(@room)
+
     assert Map.keys(state) |> Enum.sort() ==
              [{"m.room.create", ""}, {"m.room.member", @alice}, {"m.room.power_levels", ""}]
 
@@ -90,13 +94,16 @@ defmodule SukhiFedi.Matrix.StoreTest do
     assert Store.events_after([], nil, 10) == []
 
     assert Enum.map(Store.events_before(@room, nil, 2), & &1.event_id) == ~w($m2 $m1)
+
     assert Enum.map(Store.events_before(@room, Enum.at(all, 3).id, 10), & &1.event_id) ==
              ~w($pl $ma $create)
   end
 
   test "a redaction replaces the kept event" do
     new_room!()
-    :ok = Store.append(@room, [ev("$m1", "m.room.message", @alice, %{"body" => "oops"}, depth: 4)])
+
+    :ok =
+      Store.append(@room, [ev("$m1", "m.room.message", @alice, %{"body" => "oops"}, depth: 4)])
 
     redacted = Map.put(Store.event("$m1").pdu, "content", %{})
     assert :ok = Store.redact("$m1", redacted)
