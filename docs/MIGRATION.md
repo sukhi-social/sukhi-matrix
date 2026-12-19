@@ -5,7 +5,7 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 
 ## Decisions
 - Separate DB (`SukhiMatrix.Repo`), own Oban.
-- sukhi = OIDC provider; sukhi-matrix is a relying party.
+- sukhi = OIDC provider; sukhi-matrix is a resource server that introspects tokens ([SUKHI_OIDC.md](SUKHI_OIDC.md)).
 
 ## Coupling to cut
 | Was | Becomes |
@@ -20,7 +20,7 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 | `hackney ~> 4.9` vs `polyjuice_server` `hackney ~> 1.12` | conflict goes away |
 
 ## Steps
-1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. OIDC auth. 4. Client API. 5. Federation + pull.
+1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. ~~OIDC auth~~ (sukhi-matrix side; sukhi's side is in step 6 and not started). 4. Client API. 5. Federation + pull.
 6. In sukhi-fedi: remove `:matrix` addon, add OIDC provider, route `/_matrix/*` to sukhi-matrix. 7. Archive tacchaka-matrix with a pointer here.
 
 ## Step 2 notes

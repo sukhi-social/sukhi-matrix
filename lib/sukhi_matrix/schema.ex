@@ -499,3 +499,14 @@ defmodule SukhiMatrix.Schema.ServerKey do
     field(:created_at, :utc_datetime_usec, read_after_writes: true)
   end
 end
+
+defmodule SukhiMatrix.Schema.Account do
+  @moduledoc "A sukhi account (the OIDC `sub`) and the Matrix localpart it holds."
+  use Ecto.Schema
+
+  @primary_key {:id, Ecto.UUID, autogenerate: [version: 7, precision: :monotonic]}
+  schema "matrix_accounts" do
+    field :sub, :string
+    field :localpart, :string
+  end
+end

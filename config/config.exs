@@ -11,4 +11,5 @@ if config_env() == :test do
   config :sukhi_matrix, Oban, testing: :manual
   config :sukhi_matrix, SukhiMatrix.Repo, pool: Ecto.Adapters.SQL.Sandbox
   config :logger, level: :warning
+  config :sukhi_matrix, req_options: [plug: {Req.Test, SukhiMatrix.Auth}]
 end

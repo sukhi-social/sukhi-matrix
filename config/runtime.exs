@@ -22,3 +22,25 @@ server_name =
 config :sukhi_matrix,
   server_name: server_name,
   matrix_sara_bin: System.get_env("MATRIX_SARA_BIN")
+
+# sukhi as the OpenID provider (docs/SUKHI_OIDC.md).
+oidc =
+  for {key, env, dev_default} <-
+        [
+          issuer: {"SUKHI_ISSUER", "https://sukhi.social/"},
+          client_id: {"SUKHI_CLIENT_ID", "sukhi-matrix"},
+          client_secret: {"SUKHI_CLIENT_SECRET", "dev-secret"}
+        ]
+        |> Enum.map(fn {key, {env, default}} -> {key, env, default} end) do
+    value =
+      System.get_env(env) ||
+        if(config_env() == :prod, do: raise("#{env} is required"), else: dev_default)
+
+    {key, value}
+  end
+
+if config_env() == :prod and not String.starts_with?(oidc[:issuer], "https://") do
+  raise "SUKHI_ISSUER must be https"
+end
+
+config :sukhi_matrix, oidc: oidc
