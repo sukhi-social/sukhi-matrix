@@ -24,7 +24,7 @@ defmodule SukhiMatrix.AuthTest do
 
   defp sukhi(claims, discovery \\ %{}) do
     Req.Test.stub(Auth, fn
-      %{request_path: "/.well-known/openid-configuration"} = conn ->
+      %{request_path: "/.well-known/oauth-authorization-server"} = conn ->
         Req.Test.json(
           conn,
           Map.merge(

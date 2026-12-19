@@ -1,29 +1,24 @@
 # What sukhi has to serve
 
-sukhi is the OpenID provider and authorization server. Matrix clients sign in
-with sukhi directly; sukhi-matrix only checks the tokens they bring.
+sukhi is the authorization server. Matrix clients sign in with sukhi
+directly; sukhi-matrix only checks the tokens they bring.
 
-Today sukhi-fedi has OAuth 2.0 (`/oauth/authorize`, `/oauth/token`,
-`/oauth/revoke`, PKCE S256, the Matrix scopes). It has to add:
+[sukhi-fedi#299](https://github.com/sukhi-social/sukhi-fedi/pull/299) adds:
 
-1. `GET <issuer>/.well-known/openid-configuration`, where `issuer` is exactly
-   `SUKHI_ISSUER`. It carries what `auth_metadata` did in sukhi-fedi
-   (`Matrix.Client.auth_metadata/0`), plus `introspection_endpoint` on the
-   same origin, and what OIDC Discovery requires (`jwks_uri`,
-   `subject_types_supported`, `id_token_signing_alg_values_supported`).
-2. `POST /oauth/introspect` (RFC 7662), client-authenticated (basic), for one
-   confidential client: sukhi-matrix. Answer `{"active": false}` for unknown,
-   expired or revoked tokens, app-only tokens, and suspended or remote
-   accounts. Otherwise `active`, `sub` (account id), `username`, `scope`.
-3. `userinfo`, ID tokens and JWKS, to be an OpenID provider and not only OAuth.
-   sukhi-matrix does not use them.
-4. Matrix client registration (RFC 7591): move
-   `import/elixir/lib/sukhi_fedi/matrix/client_registration.ex` into sukhi and
-   name it in `registration_endpoint`.
+1. `GET <issuer>/.well-known/oauth-authorization-server` (RFC 8414), where
+   `issuer` is exactly `SUKHI_ISSUER`, naming an `introspection_endpoint` on
+   the same origin.
+2. `POST /oauth/introspect` (RFC 7662) for one client:
+   `OAUTH_INTROSPECTION_CLIENT_ID` / `_SECRET` in sukhi, the same values as
+   `SUKHI_CLIENT_ID` / `_SECRET` here.
+3. Matrix client registration at `/oauth/register`.
+
+Not there yet: ID tokens, JWKS, `userinfo` (full OpenID Connect).
+sukhi-matrix does not use them.
 
 Later (client API): sukhi-matrix lists and signs out a user's devices, which
 are sukhi tokens, so sukhi needs an API for that.
 
 ## sukhi-matrix settings
 
-`SUKHI_ISSUER`, `SUKHI_CLIENT_ID`, `SUKHI_CLIENT_SECRET`.
+`SUKHI_ISSUER` (sukhi's `https://<domain>/`), `SUKHI_CLIENT_ID`, `SUKHI_CLIENT_SECRET`.

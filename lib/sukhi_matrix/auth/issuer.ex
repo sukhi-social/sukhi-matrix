@@ -2,7 +2,7 @@
 
 defmodule SukhiMatrix.Auth.Issuer do
   @moduledoc """
-  The one door to sukhi as the OpenID provider: its discovery document and
+  The one door to sukhi as the authorization server: its metadata document and
   token introspection (RFC 7662). What sukhi has to serve is written in
   docs/SUKHI_OIDC.md.
   """
@@ -46,7 +46,7 @@ defmodule SukhiMatrix.Auth.Issuer do
   # and our secret on that issuer's origin, is believed.
   defp discover do
     issuer = config(:issuer)
-    url = String.trim_trailing(issuer, "/") <> "/.well-known/openid-configuration"
+    url = String.trim_trailing(issuer, "/") <> "/.well-known/oauth-authorization-server"
 
     case request(method: :get, url: url) do
       {:ok, %{status: 200, body: %{"issuer" => ^issuer} = metadata}} ->
