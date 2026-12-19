@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Room do
+defmodule SukhiMatrix.Room do
   @moduledoc """
   One process per room, holding its current state and its newest event, so
   the events of a room are made one at a time, each on the state the one
-  before left (plan §2, `Matrix.Room`). Started on the first event sent to
+  before left (plan §2, `SukhiMatrix.Room`). Started on the first event sent to
   the room, stopped after a while with nothing to do; what it holds is in the
-  store (`SukhiFedi.Matrix.Store`) and read again when it starts.
+  store (`SukhiMatrix.Store`) and read again when it starts.
 
   Stage 2: only this server's users send, so a room's events form one line
   and no state needs resolving. Who may send as whom is the client API's
@@ -13,18 +13,17 @@ defmodule SukhiFedi.Matrix.Room do
   """
   use GenServer
 
-  alias SukhiFedi.Matrix
-  alias SukhiFedi.Matrix.{ServerKeys, Store, Wake}
-  alias SukhiFedi.Matrix.Room.Events
+  alias SukhiMatrix.{ServerKeys, Store, Wake}
+  alias SukhiMatrix.Room.Events
 
-  @registry SukhiFedi.Matrix.RoomRegistry
-  @supervisor SukhiFedi.Matrix.RoomSupervisor
+  @registry SukhiMatrix.RoomRegistry
+  @supervisor SukhiMatrix.RoomSupervisor
   @idle_ms 10 * 60 * 1000
 
   @doc """
-  What the addon supervises: the registry of room processes, their
-  supervisor, where `/sync` waits for them (`SukhiFedi.Matrix.Wake`), and
-  who is typing (`SukhiFedi.Matrix.Typing`).
+  What the application supervises for rooms: the registry of room processes, their
+  supervisor, where `/sync` waits for them (`SukhiMatrix.Wake`), and
+  who is typing (`SukhiMatrix.Typing`).
   """
   @spec children() :: [Supervisor.child_spec() | {module(), term()}]
   def children do
@@ -32,13 +31,13 @@ defmodule SukhiFedi.Matrix.Room do
       {Registry, keys: :unique, name: @registry},
       {DynamicSupervisor, name: @supervisor, strategy: :one_for_one},
       Wake,
-      SukhiFedi.Matrix.Typing
+      SukhiMatrix.Typing
     ]
   end
 
   @doc "This server's name and signing key (what signs unless a test gives another)."
   @spec signer() :: {String.t(), Polyjuice.Util.SigningKey.t()}
-  def signer, do: {Matrix.server_name(), ServerKeys.signing_key()}
+  def signer, do: {SukhiMatrix.server_name(), ServerKeys.signing_key()}
 
   @doc """
   Make a room. `opts`: `:version` (`Events.default_version/0` unasked),
@@ -186,7 +185,11 @@ defmodule SukhiFedi.Matrix.Room do
   end
 
   def child_spec(room_id),
-    do: %{id: {__MODULE__, room_id}, start: {__MODULE__, :start_link, [room_id]}, restart: :temporary}
+    do: %{
+      id: {__MODULE__, room_id},
+      start: {__MODULE__, :start_link, [room_id]},
+      restart: :temporary
+    }
 
   def start_link(room_id),
     do: GenServer.start_link(__MODULE__, room_id, name: {:via, Registry, {@registry, room_id}})
@@ -229,7 +232,8 @@ defmodule SukhiFedi.Matrix.Room do
   defp sent_before(_room_id, _fields), do: nil
 
   defp make(fields, signer, now, st) do
-    with {:ok, pdu} <- Events.next(st.version, st.room_id, st.state, st.latest, fields, signer, now),
+    with {:ok, pdu} <-
+           Events.next(st.version, st.room_id, st.state, st.latest, fields, signer, now),
          :ok <- Store.append(st.room_id, [pdu], txn_of(fields, pdu)) do
       st = redact(%{st | latest: pdu, state: Events.put_state(st.state, pdu)}, pdu)
       Wake.ring(listeners(st.state, pdu))

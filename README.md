@@ -7,8 +7,9 @@ A Matrix homeserver for sukhi. Successor to [tacchaka-matrix](https://github.com
 - Goals carried over from tacchaka: pull-federation (drop old remote history, fetch on demand), throttle noisy traffic (typing/presence), cooperate with clients.
 - Built on Polyjuice parts; state resolution v2 is in `sara/matrix/`.
 
-Status: **import stage.** `import/` is a verbatim snapshot of the Matrix code from sukhi-fedi
-(`origin/main` @ 38f19f9141524e3bf8868f6d387bf29298b5bed1); it does not build here yet. See [docs/MIGRATION.md](docs/MIGRATION.md).
+Status: **porting.** The core of the Client-Server API works for this server's own users; there is no federation yet.
+`import/` holds what is left of a verbatim snapshot of the Matrix code from sukhi-fedi
+(`origin/main` @ 38f19f9141524e3bf8868f6d387bf29298b5bed1); it does not build. See [docs/MIGRATION.md](docs/MIGRATION.md).
 
 License: AGPL-3.0-or-later.
 

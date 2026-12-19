@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.AccountManagement do
+defmodule SukhiMatrix.AccountManagement do
   @moduledoc """
   The second proof that it is the user, before a Matrix client may do the
   few things that could lock them out or let someone else in: replacing
@@ -9,7 +9,7 @@ defmodule SukhiFedi.Matrix.AccountManagement do
   MSC4312): the server answers the client with where to go, and the user
   says yes there. sukhi's page is its settings (`/settings/matrix`), where
   the user proves it is them the same way as for any other change of
-  their account (`SukhiFedi.Web.Auth.SecurityController.reauth_ok/2`).
+  their account (sukhi's `SecurityController.reauth_ok/2`).
   There is one sukhi account, so there is one proof: Matrix has no secret
   of its own.
 
@@ -22,8 +22,7 @@ defmodule SukhiFedi.Matrix.AccountManagement do
   the page's address is, and what a client is told.
   """
 
-  alias SukhiFedi.Matrix
-  alias SukhiFedi.Matrix.Store.Approvals
+  alias SukhiMatrix.Store.Approvals
 
   @window_ms 600_000
 
@@ -48,7 +47,7 @@ defmodule SukhiFedi.Matrix.AccountManagement do
 
   @doc "The account page (`account_management_uri`)."
   @spec page() :: String.t()
-  def page, do: Matrix.client_base_url() <> "/settings/matrix"
+  def page, do: SukhiMatrix.client_base_url() <> "/settings/matrix"
 
   @doc "The account page, opened at `action` (with `device_id` where it names one)."
   @spec page(String.t(), map()) :: String.t()
@@ -82,7 +81,11 @@ defmodule SukhiFedi.Matrix.AccountManagement do
   @doc "What a client is told when replacing cross-signing keys needs the user's yes first."
   @spec reset_needed() :: {401, map()}
   def reset_needed do
-    go_to(@reset, %{}, "Approve replacing your cross-signing keys in your account settings, then try again")
+    go_to(
+      @reset,
+      %{},
+      "Approve replacing your cross-signing keys in your account settings, then try again"
+    )
   end
 
   # ── signing devices out ─────────────────────────────────────────────────
@@ -90,7 +93,11 @@ defmodule SukhiFedi.Matrix.AccountManagement do
   @doc "What a client is told when it asks to sign a device out: do it in settings."
   @spec delete_device_needed(String.t()) :: {401, map()}
   def delete_device_needed(device_id) do
-    go_to("org.matrix.device_delete", %{"device_id" => device_id}, "Sign the device out in your account settings")
+    go_to(
+      "org.matrix.device_delete",
+      %{"device_id" => device_id},
+      "Sign the device out in your account settings"
+    )
   end
 
   @doc "What a client is told when it asks to sign several devices out: do it in settings."

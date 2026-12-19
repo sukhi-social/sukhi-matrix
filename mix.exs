@@ -30,6 +30,7 @@ defmodule SukhiMatrix.MixProject do
       {:postgrex, "~> 0.18"},
       {:oban, "~> 2.18"},
       {:plug, "~> 1.16"},
+      {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},
       # Canonical JSON, signatures, hashes, redaction, auth rules.
       # Same pin as sukhi-fedi; see docs/MATRIX_POLYJUICE_PLAN.ja.md.

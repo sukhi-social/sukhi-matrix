@@ -262,35 +262,30 @@ defmodule SukhiMatrix.Store do
   was there, at a new place in the stream. Two writes at once: the later
   one stands.
   """
-  @spec put_account_data(String.t(), String.t(), String.t(), map(), pos_integer()) :: :ok
-  def put_account_data(user_id, room_id, type, content, tries \\ 2) when is_map(content) do
-    stream = Ecto.UUID.generate(version: 7, precision: :monotonic)
+  @spec put_account_data(String.t(), String.t(), String.t(), map()) :: :ok
+  def put_account_data(user_id, room_id, type, content) when is_map(content) do
+    Repo.locked(fn ->
+      stream = Ecto.UUID.generate(version: 7, precision: :monotonic)
 
-    case account_data(user_id, room_id, type) do
-      nil ->
-        attrs = %{
-          user_id: user_id,
-          room_id: room_id,
-          data_type: type,
-          content: content,
-          stream: stream
-        }
+      changeset =
+        case account_data(user_id, room_id, type) do
+          nil ->
+            attrs = %{
+              user_id: user_id,
+              room_id: room_id,
+              data_type: type,
+              content: content,
+              stream: stream
+            }
 
-        case Repo.insert(AccountData.changeset(%AccountData{}, attrs)) do
-          {:ok, _} ->
-            :ok
+            AccountData.changeset(%AccountData{}, attrs)
 
-          # someone made it between the read and the insert
-          {:error, _} when tries > 1 ->
-            put_account_data(user_id, room_id, type, content, tries - 1)
-
-          {:error, changeset} ->
-            raise "account data not kept: #{inspect(changeset.errors)}"
+          row ->
+            AccountData.content_changeset(row, content, stream)
         end
 
-      row ->
-        {:ok, _} = Repo.update(AccountData.content_changeset(row, content, stream))
-        :ok
-    end
+      {:ok, _} = Repo.insert_or_update(changeset)
+      :ok
+    end)
   end
 end

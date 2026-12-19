@@ -90,7 +90,10 @@ defmodule SukhiMatrix.Store.Keys do
   change. A device that never uploaded keys leaves nothing behind.
   """
   @spec forget_device(String.t(), String.t()) :: :ok
-  def forget_device(user_id, device_id) do
+  def forget_device(user_id, device_id),
+    do: Repo.locked(fn -> drop_device(user_id, device_id) end)
+
+  defp drop_device(user_id, device_id) do
     Repo.delete_all(
       from k in OneTimeKey, where: k.user_id == ^user_id and k.device_id == ^device_id
     )
@@ -412,22 +415,19 @@ defmodule SukhiMatrix.Store.Keys do
     |> Enum.map(&{&1.room_id, &1.state_key, get_in(&1.pdu, ["content", "membership"]), &1.id})
   end
 
-  # Insert, or change what is there; a record made by someone else between
-  # the read and the insert is read again, once.
-  defp upsert(get, insert, update, tries \\ 2) do
-    s = stream()
+  # Insert, or change what is there, at a new place in the stream.
+  defp upsert(get, insert, update) do
+    Repo.locked(fn ->
+      s = stream()
 
-    case get.() do
-      nil ->
-        case Repo.insert(insert.(s)) do
-          {:ok, _} -> :ok
-          {:error, _} when tries > 1 -> upsert(get, insert, update, tries - 1)
-          {:error, changeset} -> raise "matrix key not kept: #{inspect(changeset.errors)}"
+      changeset =
+        case get.() do
+          nil -> insert.(s)
+          row -> update.(row, s)
         end
 
-      row ->
-        {:ok, _} = Repo.update(update.(row, s))
-        :ok
-    end
+      {:ok, _} = Repo.insert_or_update(changeset)
+      :ok
+    end)
   end
 end

@@ -32,59 +32,43 @@ defmodule SukhiMatrix.Store.Receipts do
   `event_at`) at `ts`. `:old` when the receipt kept is already as far or
   further on.
   """
-  @spec put(
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t(),
-          integer(),
-          pos_integer()
-        ) ::
+  @spec put(String.t(), String.t(), String.t(), String.t(), String.t(), String.t(), integer()) ::
           :ok | :old
-  def put(room_id, user_id, type, thread_id, event_id, event_at, ts, tries \\ 2) do
-    stream = Ecto.UUID.generate(version: 7, precision: :monotonic)
+  def put(room_id, user_id, type, thread_id, event_id, event_at, ts) do
+    Repo.locked(fn ->
+      stream = Ecto.UUID.generate(version: 7, precision: :monotonic)
 
-    kept =
-      Repo.one(
-        from r in Receipt,
-          where:
-            r.room_id == ^room_id and r.user_id == ^user_id and r.receipt_type == ^type and
-              r.thread_id == ^thread_id
-      )
+      kept =
+        Repo.one(
+          from r in Receipt,
+            where:
+              r.room_id == ^room_id and r.user_id == ^user_id and r.receipt_type == ^type and
+                r.thread_id == ^thread_id
+        )
 
-    case kept do
-      nil ->
-        attrs = %{
-          room_id: room_id,
-          user_id: user_id,
-          receipt_type: type,
-          thread_id: thread_id,
-          event_id: event_id,
-          event_at: event_at,
-          ts: ts,
-          stream: stream
-        }
+      case kept do
+        %{event_at: at} when at >= event_at ->
+          :old
 
-        case Repo.insert(Receipt.changeset(%Receipt{}, attrs)) do
-          {:ok, _} ->
-            :ok
+        nil ->
+          attrs = %{
+            room_id: room_id,
+            user_id: user_id,
+            receipt_type: type,
+            thread_id: thread_id,
+            event_id: event_id,
+            event_at: event_at,
+            ts: ts,
+            stream: stream
+          }
 
-          # someone made it between the read and the insert
-          {:error, _} when tries > 1 ->
-            put(room_id, user_id, type, thread_id, event_id, event_at, ts, tries - 1)
+          {:ok, _} = Repo.insert(Receipt.changeset(%Receipt{}, attrs))
+          :ok
 
-          {:error, changeset} ->
-            raise "receipt not kept: #{inspect(changeset.errors)}"
-        end
-
-      %{event_at: at} when at >= event_at ->
-        :old
-
-      row ->
-        {:ok, _} = Repo.update(Receipt.read_changeset(row, event_id, event_at, ts, stream))
-        :ok
-    end
+        row ->
+          {:ok, _} = Repo.update(Receipt.read_changeset(row, event_id, event_at, ts, stream))
+          :ok
+      end
+    end)
   end
 end

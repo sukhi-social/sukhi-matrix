@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Typing do
+defmodule SukhiMatrix.Typing do
   @moduledoc """
   Who is typing in which room: kept in memory only (a table this process
   owns), as it is worth nothing a minute later. Local to the node, as the
-  room processes and `SukhiFedi.Matrix.Wake` are.
+  room processes and `SukhiMatrix.Wake` are.
 
   Each room has a place in the sync stream: a UUIDv7 made when someone
   starts or stops typing there, or the moment a notice ran out, whichever
@@ -18,7 +18,7 @@ defmodule SukhiFedi.Matrix.Typing do
   @max_ms 120_000
   @sweep_ms 60_000
 
-  @doc "The table's owner, for the addon's supervision tree."
+  @doc "The table's owner, for the supervision tree."
   @spec start_link(term()) :: GenServer.on_start()
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -90,7 +90,14 @@ defmodule SukhiFedi.Matrix.Typing do
 
   @impl true
   def init(nil) do
-    :ets.new(@table, [:named_table, :public, :set, write_concurrency: true, read_concurrency: true])
+    :ets.new(@table, [
+      :named_table,
+      :public,
+      :set,
+      write_concurrency: true,
+      read_concurrency: true
+    ])
+
     Process.send_after(self(), :sweep, @sweep_ms)
     {:ok, nil}
   end
@@ -101,7 +108,8 @@ defmodule SukhiFedi.Matrix.Typing do
   def handle_info(:sweep, st) do
     now = now()
 
-    for {{:user, room_id, _}, until} = entry <- :ets.match_object(@table, {{:user, :_, :_}, :_}), until <= now do
+    for {{:user, room_id, _}, until} = entry <- :ets.match_object(@table, {{:user, :_, :_}, :_}),
+        until <= now do
       touch(room_id, stamp(until))
       :ets.delete_object(@table, entry)
     end

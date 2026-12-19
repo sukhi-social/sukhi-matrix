@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Client.Directory do
+defmodule SukhiMatrix.Client.Directory do
   @moduledoc """
   Names for rooms (room aliases, `#name:server`) and the room directory
   (`/publicRooms`). Each function answers `{status, body}`, as
-  `SukhiFedi.Matrix.Client`'s do.
+  `SukhiMatrix.Client`'s do.
 
   Who may do what is checked here, once, for every endpoint:
 
@@ -12,7 +12,7 @@ defmodule SukhiFedi.Matrix.Client.Directory do
     * taking a name away: whoever made it, or anyone with the power to set
       the room's `m.room.canonical_alias`;
     * listing a room in the directory or taking it off: anyone with that
-      same power (`SukhiFedi.Matrix.Room.Events.may_set_state?/4`);
+      same power (`SukhiMatrix.Room.Events.may_set_state?/4`);
     * reading a room's names: its members.
 
   The directory shows what each listed room shows of itself to someone not
@@ -20,11 +20,10 @@ defmodule SukhiFedi.Matrix.Client.Directory do
   is joined). Only this server's directory is served until federation.
   """
 
-  alias SukhiFedi.Matrix
-  alias SukhiFedi.Matrix.{Room, Store}
-  alias SukhiFedi.Matrix.Client.Auth
-  alias SukhiFedi.Matrix.Room.Events
-  alias SukhiFedi.Matrix.Store.Directory, as: DirStore
+  alias SukhiMatrix.{Room, Store}
+  alias SukhiMatrix.Auth
+  alias SukhiMatrix.Room.Events
+  alias SukhiMatrix.Store.Directory, as: DirStore
 
   @type reply :: {pos_integer(), map()}
 
@@ -39,7 +38,7 @@ defmodule SukhiFedi.Matrix.Client.Directory do
   def resolve(%Auth{}, name) do
     case DirStore.find_alias(name) do
       nil -> error(404, "M_NOT_FOUND", "No room has that alias")
-      row -> {200, %{"room_id" => row.room_id, "servers" => [Matrix.server_name()]}}
+      row -> {200, %{"room_id" => row.room_id, "servers" => [SukhiMatrix.server_name()]}}
     end
   end
 
@@ -100,7 +99,7 @@ defmodule SukhiFedi.Matrix.Client.Directory do
   def new_alias(nil), do: {:ok, nil}
 
   def new_alias(localpart) when is_binary(localpart) do
-    name = "#" <> localpart <> ":" <> Matrix.server_name()
+    name = "#" <> localpart <> ":" <> SukhiMatrix.server_name()
 
     with :ok <- valid_alias(name) do
       if DirStore.find_alias(name),
@@ -139,11 +138,14 @@ defmodule SukhiFedi.Matrix.Client.Directory do
 
   @doc "List a room just made, for `createRoom` with `visibility: public`."
   @spec list_new_room(String.t(), boolean()) :: :ok
-  def list_new_room(room_id, public?), do: if(public?, do: DirStore.set_public(room_id, true), else: :ok)
+  def list_new_room(room_id, public?),
+    do: if(public?, do: DirStore.set_public(room_id, true), else: :ok)
 
   defp visibility_body(%{"visibility" => "public"}), do: {:ok, true}
   defp visibility_body(%{"visibility" => "private"}), do: {:ok, false}
-  defp visibility_body(_), do: error(400, "M_INVALID_PARAM", "visibility must be public or private")
+
+  defp visibility_body(_),
+    do: error(400, "M_INVALID_PARAM", "visibility must be public or private")
 
   @doc """
   `GET` and `POST /publicRooms`: this server's directory, the rooms with
@@ -164,8 +166,15 @@ defmodule SukhiFedi.Matrix.Client.Directory do
 
       page = rooms |> Enum.drop(offset) |> Enum.take(limit)
       body = %{"chunk" => page, "total_room_count_estimate" => length(rooms)}
-      body = if offset + limit < length(rooms), do: Map.put(body, "next_batch", "o#{offset + limit}"), else: body
-      body = if offset > 0, do: Map.put(body, "prev_batch", "o#{max(offset - limit, 0)}"), else: body
+
+      body =
+        if offset + limit < length(rooms),
+          do: Map.put(body, "next_batch", "o#{offset + limit}"),
+          else: body
+
+      body =
+        if offset > 0, do: Map.put(body, "prev_batch", "o#{max(offset - limit, 0)}"), else: body
+
       {200, body}
     end
   end
@@ -175,13 +184,19 @@ defmodule SukhiFedi.Matrix.Client.Directory do
     case Room.state(room_id) do
       {:ok, state} ->
         content = fn type, field -> get_in(state, [{type, ""}, "content", field]) end
-        joined = Enum.count(state, &match?({{"m.room.member", _}, %{"content" => %{"membership" => "join"}}}, &1))
+
+        joined =
+          Enum.count(
+            state,
+            &match?({{"m.room.member", _}, %{"content" => %{"membership" => "join"}}}, &1)
+          )
 
         entry =
           %{
             "room_id" => room_id,
             "num_joined_members" => joined,
-            "world_readable" => content.("m.room.history_visibility", "history_visibility") == "world_readable",
+            "world_readable" =>
+              content.("m.room.history_visibility", "history_visibility") == "world_readable",
             "guest_can_join" => content.("m.room.guest_access", "guest_access") == "can_join",
             "join_rule" => content.("m.room.join_rules", "join_rule") || "invite",
             "name" => content.("m.room.name", "name"),
@@ -204,13 +219,17 @@ defmodule SukhiFedi.Matrix.Client.Directory do
 
   defp matches?(entry, term) do
     needle = String.downcase(term)
-    Enum.any?(~w(name topic canonical_alias), &String.contains?(String.downcase(entry[&1] || ""), needle))
+
+    Enum.any?(
+      ~w(name topic canonical_alias),
+      &String.contains?(String.downcase(entry[&1] || ""), needle)
+    )
   end
 
   defp this_server(nil), do: :ok
 
   defp this_server(server) do
-    if server == Matrix.server_name(),
+    if server == SukhiMatrix.server_name(),
       do: :ok,
       else: error(404, "M_NOT_FOUND", "Other servers' directories are not reached yet")
   end
@@ -247,13 +266,14 @@ defmodule SukhiFedi.Matrix.Client.Directory do
   # A name on this server: `#`, a localpart with no `:` or white space, our
   # server name; 255 bytes at most.
   defp valid_alias("#" <> rest = name) do
-    suffix = ":" <> Matrix.server_name()
+    suffix = ":" <> SukhiMatrix.server_name()
 
     with true <- byte_size(name) <= @max_alias,
          true <- String.ends_with?(rest, suffix),
          localpart = String.replace_suffix(rest, suffix, ""),
          true <- localpart != "" and String.valid?(localpart),
-         false <- String.contains?(localpart, [":", "#"]) or String.match?(localpart, ~r/[\s\x00]/u) do
+         false <-
+           String.contains?(localpart, [":", "#"]) or String.match?(localpart, ~r/[\s\x00]/u) do
       :ok
     else
       _ -> error(400, "M_INVALID_PARAM", "Not a room alias on this server")

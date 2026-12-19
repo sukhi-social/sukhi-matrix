@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Room.Events do
+defmodule SukhiMatrix.Room.Events do
   @moduledoc """
   Making the next event of a room this server's users are in: what it
   follows, which events authorise it, its seal, and whether the rules let it
   in. Pure — the state, the newest event, the time and the signer come in.
 
-  Every event made here passes `SukhiFedi.Matrix.Rules.check/2` against the
-  state it is added to, or it is not made. `SukhiFedi.Matrix.Room` is what
+  Every event made here passes `SukhiMatrix.Rules.check/2` against the
+  state it is added to, or it is not made. `SukhiMatrix.Room` is what
   calls this, one event at a time per room.
 
   https://spec.matrix.org/v1.16/server-server-api/#auth-events-selection
   """
 
   alias Polyjuice.Util.RoomVersion
-  alias SukhiFedi.Matrix.{Pdu, Rules}
+  alias SukhiMatrix.{Pdu, Rules}
 
   @typedoc """
   Gives the server name and the key its events are signed with. A function,
@@ -136,8 +136,11 @@ defmodule SukhiFedi.Matrix.Room.Events do
 
     via =
       case content do
-        %{"join_authorised_via_users_server" => user} when is_binary(user) -> [{"m.room.member", user}]
-        _ -> []
+        %{"join_authorised_via_users_server" => user} when is_binary(user) ->
+          [{"m.room.member", user}]
+
+        _ ->
+          []
       end
 
     [{"m.room.member", target}] ++ join_rules ++ via

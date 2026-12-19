@@ -1,25 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.RoomTest do
+defmodule SukhiMatrix.RoomTest do
   # Rooms among this server's own users (stage 2): made, joined, written in
   # and redacted through the room's process, kept in a store that is empty
   # for each test. Signed with the spec's appendix key.
-  use SukhiFedi.ViewsCase, async: false
+  use SukhiMatrix.DataCase, async: false
 
   alias Polyjuice.Util.Ed25519.SigningKey
-  alias SukhiFedi.Matrix.{Room, Store}
-  alias SukhiFedi.Matrix.Room.Events
+  alias SukhiMatrix.{Room, Store}
+  alias SukhiMatrix.Room.Events
 
   @alice "@alice:sukhi.social"
   @bob "@bob:sukhi.social"
   @carol "@carol:sukhi.social"
 
   setup do
-    for child <- Room.children(), do: start_supervised!(child)
     :ok
   end
 
   defp signer do
-    fn -> {"sukhi.social", SigningKey.from_base64("YJDBA9Xnr2sVqXD9Vj7XVUnmFZcZrlw8Md7kMW+3XA1", "1")} end
+    fn ->
+      {"sukhi.social", SigningKey.from_base64("YJDBA9Xnr2sVqXD9Vj7XVUnmFZcZrlw8Md7kMW+3XA1", "1")}
+    end
   end
 
   defp create!(opts) do
@@ -33,8 +34,11 @@ defmodule SukhiFedi.Matrix.RoomTest do
     Room.submit(room_id, fields, signer())
   end
 
-  defp join(room_id, user), do: post(room_id, user, "m.room.member", %{"membership" => "join"}, user)
-  defp say(room_id, user, body), do: post(room_id, user, "m.room.message", %{"msgtype" => "m.text", "body" => body})
+  defp join(room_id, user),
+    do: post(room_id, user, "m.room.member", %{"membership" => "join"}, user)
+
+  defp say(room_id, user, body),
+    do: post(room_id, user, "m.room.message", %{"msgtype" => "m.text", "body" => body})
 
   test "a new room (version 12) is named by its create event and starts with its state" do
     room_id = create!(name: "お茶会", invite: [@bob])
@@ -120,9 +124,9 @@ defmodule SukhiFedi.Matrix.RoomTest do
   test "a room's process starts again from the store" do
     room_id = create!([])
     {:ok, _} = say(room_id, @alice, "1")
-    [{pid, _}] = Registry.lookup(SukhiFedi.Matrix.RoomRegistry, room_id)
+    [{pid, _}] = Registry.lookup(SukhiMatrix.RoomRegistry, room_id)
     :ok = GenServer.stop(pid)
-    wait_until(fn -> Registry.lookup(SukhiFedi.Matrix.RoomRegistry, room_id) == [] end)
+    wait_until(fn -> Registry.lookup(SukhiMatrix.RoomRegistry, room_id) == [] end)
 
     assert {:ok, two} = say(room_id, @alice, "2")
     assert Store.latest(room_id)["event_id"] == two

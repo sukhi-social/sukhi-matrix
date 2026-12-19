@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Client.Keys do
+defmodule SukhiMatrix.Client.Keys do
   @moduledoc """
   End-to-end encryption, the server's part (Client-Server API, "End-to-End
   Encryption"): it keeps the public keys clients upload and hands them to
   other clients, and it carries the messages devices send each other
   outside rooms. It never sees a message's text. Each function answers
-  `{status, body}`, as `SukhiFedi.Matrix.Client`'s do.
+  `{status, body}`, as `SukhiMatrix.Client`'s do.
 
     * `POST /keys/upload`: a device's own keys, one-time keys and
       fallback keys
@@ -16,7 +16,7 @@ defmodule SukhiFedi.Matrix.Client.Keys do
       cross-signing keys and the signatures made with them
     * `PUT /sendToDevice/{eventType}/{txnId}`: to-device messages
 
-  What a key must be is `SukhiFedi.Matrix.Keys`'s to say; here is who may
+  What a key must be is `SukhiMatrix.Keys`'s to say; here is who may
   do what. A client uploads keys only for its own user and its own device,
   and a signature counts only when it is made by a key allowed to make it:
   the user's self-signing key on their devices, one of their devices on
@@ -30,12 +30,12 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   proof that it is the user (the spec's user-interactive authentication,
   which with OAuth is an approval at the account's own page): the user
   says yes in sukhi's settings, and the yes is used by one replacement, in
-  its time (`SukhiFedi.Matrix.AccountManagement`). Without it the client
+  its time (`SukhiMatrix.AccountManagement`). Without it the client
   is told where to go. The same keys sent again need nothing. A new master
   key takes the old self-signing and user-signing keys with it, since the
   old master signed them; the client sends new ones with it.
 
-  A device signed out (`SukhiFedi.Matrix.Client.Devices`) is forgotten
+  A device signed out (`SukhiMatrix.Client.Devices`) is forgotten
   here by `device_gone/2`.
 
   `/sync` gets its part from `for_sync/2`: the to-device messages, whose
@@ -45,11 +45,10 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   server's users are listed under `failures`.
   """
 
-  alias SukhiFedi.Matrix
-  alias SukhiFedi.Matrix.{AccountManagement, Keys, Store, Wake}
-  alias SukhiFedi.Matrix.Client.Auth
-  alias SukhiFedi.Matrix.Store.Keys, as: KeyStore
-  alias SukhiFedi.Matrix.Store.Devices, as: DeviceStore
+  alias SukhiMatrix.{AccountManagement, Keys, Store, Wake}
+  alias SukhiMatrix.Auth
+  alias SukhiMatrix.Store.Keys, as: KeyStore
+  alias SukhiMatrix.Store.Devices, as: DeviceStore
 
   @type reply :: {pos_integer(), map()}
 
@@ -122,9 +121,15 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
       Enum.reduce_while(parsed, {:ok, []}, fn {algorithm, key_id, key}, {:ok, acc} ->
         case Map.fetch(kept, key_id) do
-          :error -> {:cont, {:ok, [{key_id, algorithm, key} | acc]}}
-          {:ok, ^key} -> {:cont, {:ok, acc}}
-          {:ok, _other} -> {:halt, error(400, "M_INVALID_PARAM", "One-time key #{key_id} is already another key")}
+          :error ->
+            {:cont, {:ok, [{key_id, algorithm, key} | acc]}}
+
+          {:ok, ^key} ->
+            {:cont, {:ok, acc}}
+
+          {:ok, _other} ->
+            {:halt,
+             error(400, "M_INVALID_PARAM", "One-time key #{key_id} is already another key")}
         end
       end)
     end
@@ -137,7 +142,8 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
   defp fallback_keys(%{} = keys) do
     with {:ok, parsed} <- parse_keys(keys, "fallback_keys") do
-      {:ok, parsed |> Enum.group_by(&elem(&1, 0)) |> Enum.map(fn {_, keys} -> List.last(keys) end)}
+      {:ok,
+       parsed |> Enum.group_by(&elem(&1, 0)) |> Enum.map(fn {_, keys} -> List.last(keys) end)}
     end
   end
 
@@ -155,7 +161,8 @@ defmodule SukhiFedi.Matrix.Client.Keys do
     end)
   end
 
-  defp counts(who), do: Map.merge(@default_counts, KeyStore.one_time_key_counts(who.user_id, who.device_id))
+  defp counts(who),
+    do: Map.merge(@default_counts, KeyStore.one_time_key_counts(who.user_id, who.device_id))
 
   # ── query and claim ─────────────────────────────────────────────────────
 
@@ -163,7 +170,7 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   @spec query(Auth.t(), map()) :: reply()
   def query(%Auth{} = who, body) do
     with {:ok, wanted} <- wanted(body["device_keys"]) do
-      {local, remote} = Enum.split_with(Map.keys(wanted), &Matrix.local_user?/1)
+      {local, remote} = Enum.split_with(Map.keys(wanted), &SukhiMatrix.local_user?/1)
 
       devices = Enum.group_by(KeyStore.device_keys(local), & &1.user_id)
       names = DeviceStore.names(local)
@@ -190,7 +197,9 @@ defmodule SukhiFedi.Matrix.Client.Keys do
          "master_keys" => cross_signing(cross, "master", &with_my_signatures(&1, &2, mine)),
          "self_signing_keys" => cross_signing(cross, "self_signing", fn _user, key -> key end),
          "user_signing_keys" =>
-           cross |> Enum.filter(&(&1.user_id == who.user_id)) |> cross_signing("user_signing", fn _, k -> k end),
+           cross
+           |> Enum.filter(&(&1.user_id == who.user_id))
+           |> cross_signing("user_signing", fn _, k -> k end),
          "failures" => failures(remote)
        }}
     end
@@ -199,15 +208,25 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   # the name the user gave the device, as the spec carries it
   defp named(row, names) do
     case names[{row.user_id, row.device_id}] do
-      nil -> row.keys
-      name -> Map.update(row.keys, "unsigned", %{"device_display_name" => name}, &Map.put(&1, "device_display_name", name))
+      nil ->
+        row.keys
+
+      name ->
+        Map.update(
+          row.keys,
+          "unsigned",
+          %{"device_display_name" => name},
+          &Map.put(&1, "device_display_name", name)
+        )
     end
   end
 
   defp wanted(%{} = users) do
-    if Enum.all?(users, fn {u, devices} -> is_binary(u) and is_list(devices) and Enum.all?(devices, &is_binary/1) end),
-      do: {:ok, users},
-      else: error(400, "M_BAD_JSON", "device_keys must map user IDs to lists of device IDs")
+    if Enum.all?(users, fn {u, devices} ->
+         is_binary(u) and is_list(devices) and Enum.all?(devices, &is_binary/1)
+       end),
+       do: {:ok, users},
+       else: error(400, "M_BAD_JSON", "device_keys must map user IDs to lists of device IDs")
   end
 
   defp wanted(_), do: error(400, "M_BAD_JSON", "device_keys must be an object")
@@ -224,7 +243,9 @@ defmodule SukhiFedi.Matrix.Client.Keys do
     Enum.reduce(mine, key, fn sig, key ->
       if sig.user_id == user_id and sig.key_id == pub do
         Enum.reduce(sig.signatures, key, fn {signer, by_key}, key ->
-          Enum.reduce(by_key, key, fn {"ed25519:" <> name, s}, key -> Keys.add_signature(key, signer, name, s) end)
+          Enum.reduce(by_key, key, fn {"ed25519:" <> name, s}, key ->
+            Keys.add_signature(key, signer, name, s)
+          end)
         end)
       else
         key
@@ -238,7 +259,7 @@ defmodule SukhiFedi.Matrix.Client.Keys do
     case body["one_time_keys"] do
       %{} = users ->
         if Enum.all?(users, fn {u, devices} -> is_binary(u) and device_algorithms?(devices) end) do
-          {local, remote} = Enum.split_with(Map.keys(users), &Matrix.local_user?/1)
+          {local, remote} = Enum.split_with(Map.keys(users), &SukhiMatrix.local_user?/1)
 
           claimed =
             for user_id <- local, into: %{} do
@@ -271,7 +292,9 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   defp failures(remote_users) do
     for user_id <- remote_users, into: %{} do
       server = user_id |> String.split(":", parts: 2) |> Enum.at(1, user_id)
-      {server, %{"errcode" => "M_UNRECOGNIZED", "error" => "This server does not reach other servers yet"}}
+
+      {server,
+       %{"errcode" => "M_UNRECOGNIZED", "error" => "This server does not reach other servers yet"}}
     end
   end
 
@@ -282,7 +305,7 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   def changes(%Auth{} = who, query) do
     case Ecto.UUID.cast(query["from"] || "") do
       {:ok, from} ->
-        {changed, left, _} = device_lists(who.user_id, from)
+        {changed, left} = device_lists(who.user_id, from)
         {200, %{"changed" => changed, "left" => left}}
 
       :error ->
@@ -292,15 +315,14 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
   @doc """
   Whose devices `user_id` should look at again since the token `since`,
-  and who they no longer share a room with; also the newest place in the
-  stream this came from, or nil.
+  and who they no longer share a room with.
 
   Changed: anyone they share a room with (themselves included) whose
   device or cross-signing keys changed, whose master key they signed, or
   who came to share a room with them. Left: anyone who shared a room with
   them and shares none now.
   """
-  @spec device_lists(String.t(), String.t()) :: {[String.t()], [String.t()], String.t() | nil}
+  @spec device_lists(String.t(), String.t()) :: {[String.t()], [String.t()]}
   def device_lists(user_id, since) do
     memberships = Store.memberships(user_id)
     joined = for {room_id, "join", _} <- memberships, do: room_id
@@ -308,13 +330,20 @@ defmodule SukhiFedi.Matrix.Client.Keys do
     sharing = MapSet.new([user_id | for({_, u} <- KeyStore.joined_members(joined), do: u)])
     users = MapSet.to_list(sharing)
 
-    keys = for row <- KeyStore.device_key_changes(users) ++ KeyStore.cross_signing_keys(users), row.stream > since, do: row
+    keys =
+      for row <- KeyStore.device_key_changes(users) ++ KeyStore.cross_signing_keys(users),
+          row.stream > since,
+          do: row
+
     signed = for row <- KeyStore.key_signatures(user_id, nil), row.stream > since, do: row
     moves = KeyStore.member_changes(rooms, since)
 
     # a room they joined: everyone in it; anyone else who joined: them
     came = for {room_id, ^user_id, "join", _} <- moves, do: room_id
-    joined_since = for({_, u, "join", _} <- moves, do: u) ++ for({_, u} <- KeyStore.joined_members(came), do: u)
+
+    joined_since =
+      for({_, u, "join", _} <- moves, do: u) ++
+        for({_, u} <- KeyStore.joined_members(came), do: u)
 
     # a room they left: everyone still in it; anyone else who left: them
     went = for {room_id, ^user_id, m, _} <- moves, m in ["leave", "ban"], do: room_id
@@ -330,11 +359,7 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
     left = gone |> Enum.reject(&(&1 == user_id or MapSet.member?(sharing, &1))) |> Enum.uniq()
 
-    newest =
-      (Enum.map(keys ++ signed, & &1.stream) ++ Enum.map(moves, &elem(&1, 3)))
-      |> Enum.max(fn -> nil end)
-
-    {changed, left, newest}
+    {changed, left}
   end
 
   @doc """
@@ -369,11 +394,14 @@ defmodule SukhiFedi.Matrix.Client.Keys do
          {:ok, master} <- master(given, kept),
          :ok <- subkeys_signed(given, user_id, master),
          :ok <- approved_if_replacing(given, kept, user_id) do
-      new = for {usage, {key, _pub}} <- given, not same_as_kept?(kept, usage, key), do: {usage, key}
+      new =
+        for {usage, {key, _pub}} <- given, not same_as_kept?(kept, usage, key), do: {usage, key}
 
       # a new master: the subkeys it did not sign go with the old one
       if List.keymember?(new, "master", 0) and kept["master"] != nil do
-        for usage <- Map.keys(kept), usage != "master", not List.keymember?(given, usage, 0),
+        for usage <- Map.keys(kept),
+            usage != "master",
+            not List.keymember?(given, usage, 0),
             do: :ok = KeyStore.forget_cross_signing_key(user_id, usage)
       end
 
@@ -403,17 +431,27 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   end
 
   defp subkeys_signed(given, user_id, master) do
-    unsigned = for {usage, {key, _}} <- given, usage != "master", not Keys.signed?(key, user_id, master, master), do: usage
+    unsigned =
+      for {usage, {key, _}} <- given,
+          usage != "master",
+          not Keys.signed?(key, user_id, master, master),
+          do: usage
 
     case unsigned do
-      [] -> :ok
-      [usage | _] -> error(400, "M_INVALID_SIGNATURE", "#{usage}_key is not signed by the master key")
+      [] ->
+        :ok
+
+      [usage | _] ->
+        error(400, "M_INVALID_SIGNATURE", "#{usage}_key is not signed by the master key")
     end
   end
 
   # Checked last, so a request that is wrong anyway does not use the yes.
   defp approved_if_replacing(given, kept, user_id) do
-    replacing? = Enum.any?(given, fn {usage, {key, _}} -> kept[usage] != nil and not same_as_kept?(kept, usage, key) end)
+    replacing? =
+      Enum.any?(given, fn {usage, {key, _}} ->
+        kept[usage] != nil and not same_as_kept?(kept, usage, key)
+      end)
 
     cond do
       not replacing? -> :ok
@@ -436,13 +474,19 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
     failures =
       for {user_id, objects} <- body,
-          {key_id, object} <- (if is_map(objects), do: objects, else: [{"", nil}]),
+          {key_id, object} <- if(is_map(objects), do: objects, else: [{"", nil}]),
           result <- [sign(me, mine, user_id, key_id, object)],
           result != :ok,
           reduce: %{} do
         acc ->
           {errcode, message} = result
-          Map.update(acc, user_id, %{key_id => failure(errcode, message)}, &Map.put(&1, key_id, failure(errcode, message)))
+
+          Map.update(
+            acc,
+            user_id,
+            %{key_id => failure(errcode, message)},
+            &Map.put(&1, key_id, failure(errcode, message))
+          )
       end
 
     Wake.ring(sharing(me))
@@ -488,7 +532,9 @@ defmodule SukhiFedi.Matrix.Client.Keys do
   # Another user's master key, signed by my user-signing key: kept apart,
   # for me alone.
   defp sign(me, mine, user_id, key_id, object) do
-    theirs = if Matrix.local_user?(user_id), do: KeyStore.cross_signing_keys_of(user_id)["master"]
+    theirs =
+      if SukhiMatrix.local_user?(user_id), do: KeyStore.cross_signing_keys_of(user_id)["master"]
+
     user_pub = mine["user_signing"] && Keys.public_key(mine["user_signing"].key)
 
     cond do
@@ -502,7 +548,10 @@ defmodule SukhiFedi.Matrix.Client.Keys do
         kept = KeyStore.key_signatures(me, [user_id]) |> Enum.find(&(&1.key_id == key_id))
         before = if kept, do: kept.signatures, else: %{}
 
-        with {:ok, key} <- add_signatures(object, Map.put(theirs.key, "signatures", before), me, %{user_pub => user_pub}) do
+        with {:ok, key} <-
+               add_signatures(object, Map.put(theirs.key, "signatures", before), me, %{
+                 user_pub => user_pub
+               }) do
           :ok = KeyStore.put_key_signatures(me, user_id, key_id, %{me => key["signatures"][me]})
         end
     end
@@ -531,7 +580,10 @@ defmodule SukhiFedi.Matrix.Client.Keys do
         {"M_INVALID_SIGNATURE", "A signature does not check"}
 
       true ->
-        {:ok, Enum.reduce(new, kept, fn {name, sig}, acc -> Keys.add_signature(acc, signer, name, sig) end)}
+        {:ok,
+         Enum.reduce(new, kept, fn {name, sig}, acc ->
+           Keys.add_signature(acc, signer, name, sig)
+         end)}
     end
   end
 
@@ -546,8 +598,14 @@ defmodule SukhiFedi.Matrix.Client.Keys do
       if KeyStore.to_device_sent?(who.user_id, txn) do
         {200, %{}}
       else
-        local = for {user_id, devices} <- messages, Matrix.local_user?(user_id), do: {user_id, devices}
-        known = KeyStore.device_keys(Enum.map(local, &elem(&1, 0))) |> Enum.group_by(& &1.user_id, & &1.device_id)
+        local =
+          for {user_id, devices} <- messages,
+              SukhiMatrix.local_user?(user_id),
+              do: {user_id, devices}
+
+        known =
+          KeyStore.device_keys(Enum.map(local, &elem(&1, 0)))
+          |> Enum.group_by(& &1.user_id, & &1.device_id)
 
         rows =
           for {user_id, devices} <- local,
@@ -580,7 +638,9 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
   defp messages(_), do: error(400, "M_BAD_JSON", "messages must be an object")
 
-  defp device_contents?(%{} = devices), do: Enum.all?(devices, fn {d, c} -> is_binary(d) and is_map(c) end)
+  defp device_contents?(%{} = devices),
+    do: Enum.all?(devices, fn {d, c} -> is_binary(d) and is_map(c) end)
+
   defp device_contents?(_), do: false
 
   defp targets(known, "*"), do: known
@@ -594,22 +654,20 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
     * `to_device`: the messages waiting for it. Those it was given under a
       token at or before `since` it has had, and are deleted; the rest are
-      given, at most #{@to_device_per_sync}, and marked with a new token,
-      which the sync's next token is then at least.
+      given, at most #{@to_device_per_sync}, and marked with `next`, the
+      token this sync answers with.
     * `device_lists`: `device_lists/2`, not on a first sync.
     * `counts` and `fallback`: its one-time keys left, and the algorithms
       whose fallback key it has not given out.
-    * `token`: the newest place in the stream any of this came from, or nil.
   """
-  @spec for_sync(Auth.t(), String.t() | nil) :: %{
+  @spec for_sync(Auth.t(), String.t() | nil, String.t()) :: %{
           to_device: [map()],
           changed: [String.t()],
           left: [String.t()],
           counts: map(),
-          fallback: [String.t()],
-          token: String.t() | nil
+          fallback: [String.t()]
         }
-  def for_sync(%Auth{} = who, since) do
+  def for_sync(%Auth{} = who, since, next) do
     {had, waiting} =
       who.user_id
       |> KeyStore.to_device(who.device_id)
@@ -617,18 +675,20 @@ defmodule SukhiFedi.Matrix.Client.Keys do
 
     :ok = KeyStore.forget_to_device(had)
     give = Enum.take(waiting, @to_device_per_sync)
-    given_at = if give != [], do: KeyStore.stream()
-    :ok = KeyStore.delivered(give, given_at)
+    :ok = KeyStore.delivered(give, next)
 
-    {changed, left, lists_at} = if since, do: device_lists(who.user_id, since), else: {[], [], nil}
+    {changed, left} = if since, do: device_lists(who.user_id, since), else: {[], []}
 
     %{
-      to_device: Enum.map(give, &%{"type" => &1.event_type, "sender" => &1.sender, "content" => &1.content}),
+      to_device:
+        Enum.map(
+          give,
+          &%{"type" => &1.event_type, "sender" => &1.sender, "content" => &1.content}
+        ),
       changed: changed,
       left: left,
       counts: counts(who),
-      fallback: KeyStore.unused_fallback_types(who.user_id, who.device_id),
-      token: [given_at, lists_at] |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end)
+      fallback: KeyStore.unused_fallback_types(who.user_id, who.device_id)
     }
   end
 

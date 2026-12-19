@@ -44,3 +44,8 @@ if config_env() == :prod and not String.starts_with?(oidc[:issuer], "https://") 
 end
 
 config :sukhi_matrix, oidc: oidc
+
+# Where the API listens, behind a proxy that holds TLS.
+if config_env() != :test do
+  config :sukhi_matrix, http_port: String.to_integer(System.get_env("PORT") || "4000")
+end

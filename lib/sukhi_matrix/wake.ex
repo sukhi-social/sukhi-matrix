@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Wake do
+defmodule SukhiMatrix.Wake do
   @moduledoc """
   A `/sync` that found nothing new waits here, keyed by the user, until a
-  room it is in takes an event (`SukhiFedi.Matrix.Room` rings). A ring only
+  room it is in takes an event (`SukhiMatrix.Room` rings). A ring only
   says "look again": the waiting request reads the store itself, so a ring
   that reaches nobody, or one too many, changes nothing.
 
   Local to the node, as the room processes are.
   """
 
-  @registry SukhiFedi.Matrix.WakeRegistry
+  @registry SukhiMatrix.WakeRegistry
 
-  @doc "The registry, for the addon's supervision tree."
+  @doc "The registry, for the supervision tree."
   @spec child_spec(term()) :: Supervisor.child_spec()
   def child_spec(_), do: Registry.child_spec(keys: :duplicate, name: @registry)
 

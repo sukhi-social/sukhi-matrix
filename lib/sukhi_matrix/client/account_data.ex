@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Client.AccountData do
+defmodule SukhiMatrix.Client.AccountData do
   @moduledoc """
   What a user's clients keep on the server for themselves: account data,
-  for the account and per room, and push rules (`SukhiFedi.Matrix.PushRules`),
+  for the account and per room, and push rules (`SukhiMatrix.PushRules`),
   which are kept as account data of type `m.push_rules`. Each function
-  answers `{status, body}`, as `SukhiFedi.Matrix.Client`'s do.
+  answers `{status, body}`, as `SukhiMatrix.Client`'s do.
 
   Account data is the user's own: it is read and written only by the user
   it belongs to, which is checked here, once, for every endpoint. A write
-  rings the user's waiting `/sync`s (`SukhiFedi.Matrix.Wake`), so their
+  rings the user's waiting `/sync`s (`SukhiMatrix.Wake`), so their
   other devices learn of it.
 
   `m.push_rules` and `m.fully_read` are the server's to write (the spec:
@@ -16,8 +16,8 @@ defmodule SukhiFedi.Matrix.Client.AccountData do
   them here.
   """
 
-  alias SukhiFedi.Matrix.{PushRules, Store, Wake}
-  alias SukhiFedi.Matrix.Client.Auth
+  alias SukhiMatrix.{PushRules, Store, Wake}
+  alias SukhiMatrix.Auth
 
   @type reply :: {pos_integer(), map()}
 
@@ -56,13 +56,17 @@ defmodule SukhiFedi.Matrix.Client.AccountData do
 
   @doc """
   The account data `/sync` gives: the account's and each room's whose
-  place in the stream is past `since` (all of it, `since` nil), as events.
-  On a first sync the push rules come too, kept or not, since a client
-  reads its rules from there. Also the newest place in the stream, or nil.
+  place in the stream is past `since` (all of it, `since` nil) and no later
+  than `upto`, as events. On a first sync the push rules come too, kept or
+  not, since a client reads its rules from there.
   """
-  @spec for_sync(Auth.t(), String.t() | nil) :: {[map()], %{String.t() => [map()]}, String.t() | nil}
-  def for_sync(%Auth{} = who, since) do
-    rows = for row <- Store.account_data(who.user_id), since == nil or row.stream > since, do: row
+  @spec for_sync(Auth.t(), String.t() | nil, String.t()) :: {[map()], %{String.t() => [map()]}}
+  def for_sync(%Auth{} = who, since, upto) do
+    rows =
+      for row <- Store.account_data(who.user_id),
+          (since == nil or row.stream > since) and row.stream <= upto,
+          do: row
+
     {global, rooms} = Enum.split_with(rows, &(&1.room_id == ""))
 
     global = Enum.map(global, &event(who, &1))
@@ -77,11 +81,12 @@ defmodule SukhiFedi.Matrix.Client.AccountData do
       |> Enum.group_by(& &1.room_id)
       |> Map.new(fn {room_id, rows} -> {room_id, Enum.map(rows, &event(who, &1))} end)
 
-    newest = rows |> Enum.map(& &1.stream) |> Enum.max(fn -> nil end)
-    {global, by_room, newest}
+    {global, by_room}
   end
 
-  defp event(who, %{data_type: @push_rules, room_id: ""}), do: %{"type" => @push_rules, "content" => push_rules(who)}
+  defp event(who, %{data_type: @push_rules, room_id: ""}),
+    do: %{"type" => @push_rules, "content" => push_rules(who)}
+
   defp event(_who, row), do: %{"type" => row.data_type, "content" => row.content}
 
   # ── push rules ──────────────────────────────────────────────────────────
@@ -111,7 +116,8 @@ defmodule SukhiFedi.Matrix.Client.AccountData do
   @doc "`PUT /pushrules/global/{kind}/{ruleId}`, placed by `before` or `after` in the query."
   @spec put_rule(Auth.t(), String.t(), String.t(), String.t(), map(), map()) :: reply()
   def put_rule(%Auth{} = who, scope, kind, rule_id, body, query) do
-    with :ok <- scope(scope), do: change_rules(who, &PushRules.put(&1, kind, rule_id, body, query))
+    with :ok <- scope(scope),
+         do: change_rules(who, &PushRules.put(&1, kind, rule_id, body, query))
   end
 
   @doc "`DELETE /pushrules/global/{kind}/{ruleId}`."

@@ -1,28 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.EphemeralTest do
+defmodule SukhiMatrix.EphemeralTest do
   # Typing, receipts and the read marker through the endpoints, and what
   # /sync says of them: the store is empty for each test, as in
-  # SukhiFedi.Matrix.ClientTest.
-  use SukhiFedi.ViewsCase, async: false
+  # SukhiMatrix.ClientTest.
+  use SukhiMatrix.DataCase, async: false
 
-  alias SukhiFedi.Matrix.{Client, Room, ServerKeys}
-  alias SukhiFedi.Matrix.Client.{AccountData, Auth, Ephemeral}
+  alias SukhiMatrix.{Client, ServerKeys}
+  alias SukhiMatrix.Auth
+  alias SukhiMatrix.Client.{AccountData, Ephemeral}
 
-  @alice %Auth{user_id: "@alice:sukhi.social", device_id: "ALICEPHONE", account: %{display_name: "Alice"}}
-  @bob %Auth{user_id: "@bob:sukhi.social", device_id: "BOBLAPTOP1", account: %{}}
-  @carol %Auth{user_id: "@carol:sukhi.social", device_id: "CAROLPHONE", account: %{}}
+  @alice %Auth{user_id: "@alice:sukhi.social", device_id: "ALICEPHONE", sub: "sub"}
+  @bob %Auth{user_id: "@bob:sukhi.social", device_id: "BOBLAPTOP1", sub: "sub"}
+  @carol %Auth{user_id: "@carol:sukhi.social", device_id: "CAROLPHONE", sub: "sub"}
 
   setup do
-    prev = Application.get_env(:sukhi_fedi, :domain)
-    Application.put_env(:sukhi_fedi, :domain, "sukhi.social")
     :persistent_term.put({ServerKeys, :keys}, %{current: ServerKeys.new_key(), old: []})
 
     on_exit(fn ->
       ServerKeys.forget()
-      if prev, do: Application.put_env(:sukhi_fedi, :domain, prev), else: Application.delete_env(:sukhi_fedi, :domain)
     end)
 
-    for child <- Room.children(), do: start_supervised!(child)
     :ok
   end
 
@@ -37,7 +34,13 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
 
   defp say!(who, room_id, text) do
     txn = "t" <> Integer.to_string(System.unique_integer([:positive]))
-    assert {200, %{"event_id" => event_id}} = Client.send_event(who, room_id, "m.room.message", txn, %{"msgtype" => "m.text", "body" => text})
+
+    assert {200, %{"event_id" => event_id}} =
+             Client.send_event(who, room_id, "m.room.message", txn, %{
+               "msgtype" => "m.text",
+               "body" => text
+             })
+
     event_id
   end
 
@@ -46,14 +49,18 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     body
   end
 
-  defp ephemeral(body, room_id), do: get_in(body, ["rooms", "join", room_id, "ephemeral", "events"])
+  defp ephemeral(body, room_id),
+    do: get_in(body, ["rooms", "join", room_id, "ephemeral", "events"])
 
   defp typing(body, room_id) do
-    for %{"type" => "m.typing", "content" => %{"user_ids" => users}} <- ephemeral(body, room_id) || [], do: users
+    for %{"type" => "m.typing", "content" => %{"user_ids" => users}} <-
+          ephemeral(body, room_id) || [],
+        do: users
   end
 
   defp receipts(body, room_id) do
-    for %{"type" => "m.receipt", "content" => content} <- ephemeral(body, room_id) || [], do: content
+    for %{"type" => "m.receipt", "content" => content} <- ephemeral(body, room_id) || [],
+        do: content
   end
 
   # ── typing ──────────────────────────────────────────────────────────────
@@ -63,7 +70,12 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     first = sync!(@bob)
     assert typing(first, room_id) == []
 
-    assert {200, %{}} = Ephemeral.typing(@alice, room_id, @alice.user_id, %{"typing" => true, "timeout" => 30_000})
+    assert {200, %{}} =
+             Ephemeral.typing(@alice, room_id, @alice.user_id, %{
+               "typing" => true,
+               "timeout" => 30_000
+             })
+
     second = sync!(@bob, first["next_batch"])
     assert typing(second, room_id) == [[@alice.user_id]]
     # a first sync shows who is typing now
@@ -81,7 +93,12 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     room_id = room!(@alice, [@bob])
     first = sync!(@bob)
 
-    assert {200, %{}} = Ephemeral.typing(@alice, room_id, @alice.user_id, %{"typing" => true, "timeout" => 50})
+    assert {200, %{}} =
+             Ephemeral.typing(@alice, room_id, @alice.user_id, %{
+               "typing" => true,
+               "timeout" => 50
+             })
+
     second = sync!(@bob, first["next_batch"])
     assert typing(second, room_id) == [[@alice.user_id]]
 
@@ -92,13 +109,23 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
   test "one says only that they themselves are typing, in a room they are in" do
     room_id = room!(@alice, [@bob])
 
-    assert {403, %{"errcode" => "M_FORBIDDEN"}} = Ephemeral.typing(@alice, room_id, @bob.user_id, %{"typing" => true})
-    assert {403, %{"errcode" => "M_FORBIDDEN"}} = Ephemeral.typing(@carol, room_id, @carol.user_id, %{"typing" => true})
-    assert {404, %{"errcode" => "M_NOT_FOUND"}} = Ephemeral.typing(@alice, "!nope:sukhi.social", @alice.user_id, %{"typing" => true})
-    assert {400, %{"errcode" => "M_BAD_JSON"}} = Ephemeral.typing(@alice, room_id, @alice.user_id, %{"typing" => "yes"})
+    assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+             Ephemeral.typing(@alice, room_id, @bob.user_id, %{"typing" => true})
+
+    assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+             Ephemeral.typing(@carol, room_id, @carol.user_id, %{"typing" => true})
+
+    assert {404, %{"errcode" => "M_NOT_FOUND"}} =
+             Ephemeral.typing(@alice, "!nope:sukhi.social", @alice.user_id, %{"typing" => true})
+
+    assert {400, %{"errcode" => "M_BAD_JSON"}} =
+             Ephemeral.typing(@alice, room_id, @alice.user_id, %{"typing" => "yes"})
 
     assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
-             Ephemeral.typing(@alice, room_id, @alice.user_id, %{"typing" => true, "timeout" => -1})
+             Ephemeral.typing(@alice, room_id, @alice.user_id, %{
+               "typing" => true,
+               "timeout" => -1
+             })
   end
 
   test "a waiting sync is woken by someone typing" do
@@ -130,7 +157,10 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
 
     assert {200, %{}} = Ephemeral.receipt(@alice, room_id, "m.read", two, %{})
     second = sync!(@bob, first["next_batch"])
-    assert [%{^two => %{"m.read" => %{"@alice:sukhi.social" => %{"ts" => ts}}}}] = receipts(second, room_id)
+
+    assert [%{^two => %{"m.read" => %{"@alice:sukhi.social" => %{"ts" => ts}}}}] =
+             receipts(second, room_id)
+
     assert is_integer(ts)
 
     # an earlier event is behind the receipt kept: nothing changes
@@ -138,7 +168,8 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     assert receipts(sync!(@bob, second["next_batch"]), room_id) == []
 
     # and a first sync shows the receipts as they stand
-    assert [%{^two => %{"m.read" => %{"@alice:sukhi.social" => _}}}] = receipts(sync!(@bob), room_id)
+    assert [%{^two => %{"m.read" => %{"@alice:sukhi.social" => _}}}] =
+             receipts(sync!(@bob), room_id)
   end
 
   test "a receipt in a thread is kept apart from the room's" do
@@ -147,7 +178,9 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     two = say!(@bob, room_id, "two")
 
     assert {200, %{}} = Ephemeral.receipt(@alice, room_id, "m.read", two, %{})
-    assert {200, %{}} = Ephemeral.receipt(@alice, room_id, "m.read", one, %{"thread_id" => "main"})
+
+    assert {200, %{}} =
+             Ephemeral.receipt(@alice, room_id, "m.read", one, %{"thread_id" => "main"})
 
     assert [content] = receipts(sync!(@bob), room_id)
     assert %{"ts" => _} = read_two = content[two]["m.read"][@alice.user_id]
@@ -176,10 +209,17 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     one = say!(@bob, room_id, "one")
     elsewhere = say!(@carol, other, "elsewhere")
 
-    assert {404, %{"errcode" => "M_NOT_FOUND"}} = Ephemeral.receipt(@alice, room_id, "m.read", elsewhere, %{})
-    assert {404, %{"errcode" => "M_NOT_FOUND"}} = Ephemeral.receipt(@alice, room_id, "m.read", "$nope", %{})
-    assert {403, %{"errcode" => "M_FORBIDDEN"}} = Ephemeral.receipt(@carol, room_id, "m.read", one, %{})
-    assert {400, %{"errcode" => "M_INVALID_PARAM"}} = Ephemeral.receipt(@alice, room_id, "m.seen", one, %{})
+    assert {404, %{"errcode" => "M_NOT_FOUND"}} =
+             Ephemeral.receipt(@alice, room_id, "m.read", elsewhere, %{})
+
+    assert {404, %{"errcode" => "M_NOT_FOUND"}} =
+             Ephemeral.receipt(@alice, room_id, "m.read", "$nope", %{})
+
+    assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+             Ephemeral.receipt(@carol, room_id, "m.read", one, %{})
+
+    assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
+             Ephemeral.receipt(@alice, room_id, "m.seen", one, %{})
 
     assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
              Ephemeral.receipt(@alice, room_id, "m.read", one, %{"thread_id" => "elsewhere"})
@@ -197,7 +237,8 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     assert {200, _} = Client.invite(@alice, room_id, %{"user_id" => @bob.user_id})
     assert {200, _} = Client.join(@bob, room_id)
 
-    assert [%{^one => %{"m.read" => %{"@alice:sukhi.social" => _}}}] = receipts(sync!(@bob, first["next_batch"]), room_id)
+    assert [%{^one => %{"m.read" => %{"@alice:sukhi.social" => _}}}] =
+             receipts(sync!(@bob, first["next_batch"]), room_id)
   end
 
   # ── the read marker ─────────────────────────────────────────────────────
@@ -208,8 +249,11 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     two = say!(@bob, room_id, "two")
     first = sync!(@alice)
 
-    assert {200, %{}} = Ephemeral.read_markers(@alice, room_id, %{"m.fully_read" => one, "m.read" => two})
-    assert {200, %{"event_id" => ^one}} = AccountData.get(@alice, @alice.user_id, room_id, "m.fully_read")
+    assert {200, %{}} =
+             Ephemeral.read_markers(@alice, room_id, %{"m.fully_read" => one, "m.read" => two})
+
+    assert {200, %{"event_id" => ^one}} =
+             AccountData.get(@alice, @alice.user_id, room_id, "m.fully_read")
 
     next = sync!(@alice, first["next_batch"])
 
@@ -220,7 +264,9 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
 
     # the marker by itself, through the receipt endpoint
     assert {200, %{}} = Ephemeral.receipt(@alice, room_id, "m.fully_read", two, %{})
-    assert {200, %{"event_id" => ^two}} = AccountData.get(@alice, @alice.user_id, room_id, "m.fully_read")
+
+    assert {200, %{"event_id" => ^two}} =
+             AccountData.get(@alice, @alice.user_id, room_id, "m.fully_read")
   end
 
   test "read markers: one that is not right keeps none" do
@@ -233,6 +279,7 @@ defmodule SukhiFedi.Matrix.EphemeralTest do
     assert {404, _} = AccountData.get(@alice, @alice.user_id, room_id, "m.fully_read")
     assert receipts(sync!(@bob), room_id) == []
 
-    assert {400, %{"errcode" => "M_INVALID_PARAM"}} = Ephemeral.read_markers(@alice, room_id, %{"m.read" => 1})
+    assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
+             Ephemeral.read_markers(@alice, room_id, %{"m.read" => 1})
   end
 end

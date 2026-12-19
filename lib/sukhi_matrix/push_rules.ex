@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.PushRules do
+defmodule SukhiMatrix.PushRules do
   @moduledoc """
   A user's push rules (Client-Server API, "Push Rules"): the server's
   default rules, as the spec lists them, and the user's own.
 
   What is kept for a user is only what they changed, as account data of
-  type `m.push_rules` (`SukhiFedi.Matrix.Store.put_account_data/4`):
+  type `m.push_rules` (`SukhiMatrix.Store.put_account_data/4`):
 
       %{"rules" => %{"override" => [rule, ...], ...},     # the user's own
         "defaults" => %{".m.rule.message" => %{"enabled" => false}, ...}}
@@ -115,10 +115,16 @@ defmodule SukhiFedi.Matrix.PushRules do
          :ok <- field_value(field, value) do
       cond do
         rule(user_id, nil, kind, rule_id) != nil ->
-          {:ok, put_in(kept, [Access.key("defaults", %{}), Access.key(rule_id, %{}), field], value)}
+          {:ok,
+           put_in(kept, [Access.key("defaults", %{}), Access.key(rule_id, %{}), field], value)}
 
         own = Enum.find_index(get_in(kept, ["rules", kind]) || [], &(&1["rule_id"] == rule_id)) ->
-          {:ok, update_in(kept, ["rules", kind], &List.update_at(&1, own, fn r -> Map.put(r, field, value) end))}
+          {:ok,
+           update_in(
+             kept,
+             ["rules", kind],
+             &List.update_at(&1, own, fn r -> Map.put(r, field, value) end)
+           )}
 
         true ->
           not_found()
@@ -131,19 +137,28 @@ defmodule SukhiFedi.Matrix.PushRules do
   defp kind(kind) when kind in @kinds, do: :ok
   defp kind(_), do: error(400, "M_INVALID_PARAM", "Unknown kind of push rule")
 
-  defp own_id("." <> _), do: error(400, "M_INVALID_PARAM", "Rule IDs starting with . are the server's")
+  defp own_id("." <> _),
+    do: error(400, "M_INVALID_PARAM", "Rule IDs starting with . are the server's")
+
   defp own_id(""), do: error(400, "M_INVALID_PARAM", "A rule needs an ID")
   defp own_id(_), do: :ok
 
   defp new_rule(kind, rule_id, body) do
     with {:ok, actions} <- actions(body["actions"]),
          {:ok, rest} <- by_kind(kind, rule_id, body) do
-      {:ok, Map.merge(%{"rule_id" => rule_id, "default" => false, "enabled" => true, "actions" => actions}, rest)}
+      {:ok,
+       Map.merge(
+         %{"rule_id" => rule_id, "default" => false, "enabled" => true, "actions" => actions},
+         rest
+       )}
     end
   end
 
-  defp by_kind("content", _id, %{"pattern" => p}) when is_binary(p) and p != "", do: {:ok, %{"pattern" => p}}
-  defp by_kind("content", _id, _), do: error(400, "M_MISSING_PARAM", "A content rule needs a pattern")
+  defp by_kind("content", _id, %{"pattern" => p}) when is_binary(p) and p != "",
+    do: {:ok, %{"pattern" => p}}
+
+  defp by_kind("content", _id, _),
+    do: error(400, "M_MISSING_PARAM", "A content rule needs a pattern")
 
   defp by_kind(kind, _id, body) when kind in ~w(override underride) do
     case Map.get(body, "conditions", []) do
@@ -161,7 +176,9 @@ defmodule SukhiFedi.Matrix.PushRules do
   defp by_kind("room", "!" <> _, _), do: {:ok, %{}}
   defp by_kind("room", _, _), do: error(400, "M_INVALID_PARAM", "A room rule's ID is a room ID")
   defp by_kind("sender", "@" <> _, _), do: {:ok, %{}}
-  defp by_kind("sender", _, _), do: error(400, "M_INVALID_PARAM", "A sender rule's ID is a user ID")
+
+  defp by_kind("sender", _, _),
+    do: error(400, "M_INVALID_PARAM", "A sender rule's ID is a user ID")
 
   defp actions(actions) when is_list(actions) do
     if Enum.all?(actions, &action?/1),
@@ -178,7 +195,9 @@ defmodule SukhiFedi.Matrix.PushRules do
   defp action?(_), do: false
 
   defp field_value("enabled", v) when is_boolean(v), do: :ok
-  defp field_value("enabled", _), do: error(400, "M_INVALID_PARAM", "enabled must be true or false")
+
+  defp field_value("enabled", _),
+    do: error(400, "M_INVALID_PARAM", "enabled must be true or false")
 
   defp field_value("actions", v) do
     with {:ok, _} <- actions(v), do: :ok
@@ -189,7 +208,8 @@ defmodule SukhiFedi.Matrix.PushRules do
   defp place(_rest, _position, nil), do: {:ok, 0}
   defp place(_rest, _position, at), do: {:ok, at}
 
-  defp index_of(_rest, "." <> _, _), do: error(400, "M_INVALID_PARAM", "A rule cannot be placed by a server rule")
+  defp index_of(_rest, "." <> _, _),
+    do: error(400, "M_INVALID_PARAM", "A rule cannot be placed by a server rule")
 
   defp index_of(rest, id, offset) do
     case Enum.find_index(rest, &(&1["rule_id"] == id)) do
@@ -217,35 +237,70 @@ defmodule SukhiFedi.Matrix.PushRules do
         default(".m.rule.suppress_notices", [match("content.msgtype", "m.notice")], []),
         default(
           ".m.rule.invite_for_me",
-          [match("type", "m.room.member"), match("content.membership", "invite"), match("state_key", user_id)],
+          [
+            match("type", "m.room.member"),
+            match("content.membership", "invite"),
+            match("state_key", user_id)
+          ],
           ["notify" | @sound]
         ),
         default(".m.rule.member_event", [match("type", "m.room.member")], []),
         default(
           ".m.rule.is_user_mention",
-          [%{"kind" => "event_property_contains", "key" => "content.m\\.mentions.user_ids", "value" => user_id}],
+          [
+            %{
+              "kind" => "event_property_contains",
+              "key" => "content.m\\.mentions.user_ids",
+              "value" => user_id
+            }
+          ],
           ["notify" | @sound] ++ @highlight
         ),
-        default(".m.rule.contains_display_name", [%{"kind" => "contains_display_name"}], ["notify" | @sound] ++ @highlight),
+        default(
+          ".m.rule.contains_display_name",
+          [%{"kind" => "contains_display_name"}],
+          ["notify" | @sound] ++ @highlight
+        ),
         default(
           ".m.rule.is_room_mention",
           [
-            %{"kind" => "event_property_is", "key" => "content.m\\.mentions.room", "value" => true},
+            %{
+              "kind" => "event_property_is",
+              "key" => "content.m\\.mentions.room",
+              "value" => true
+            },
             %{"kind" => "sender_notification_permission", "key" => "room"}
           ],
           ["notify" | @highlight]
         ),
         default(
           ".m.rule.roomnotif",
-          [%{"kind" => "sender_notification_permission", "key" => "room"}, match("content.body", "@room")],
+          [
+            %{"kind" => "sender_notification_permission", "key" => "room"},
+            match("content.body", "@room")
+          ],
           ["notify" | @highlight]
         ),
-        default(".m.rule.tombstone", [match("type", "m.room.tombstone"), match("state_key", "")], ["notify" | @highlight]),
+        default(
+          ".m.rule.tombstone",
+          [match("type", "m.room.tombstone"), match("state_key", "")],
+          ["notify" | @highlight]
+        ),
         default(".m.rule.reaction", [match("type", "m.reaction")], []),
-        default(".m.rule.room.server_acl", [match("type", "m.room.server_acl"), match("state_key", "")], []),
+        default(
+          ".m.rule.room.server_acl",
+          [match("type", "m.room.server_acl"), match("state_key", "")],
+          []
+        ),
         default(
           ".m.rule.suppress_edits",
-          [%{"kind" => "event_property_is", "key" => "content.m\\.relates_to.rel_type", "value" => "m.replace"}],
+          [
+            %{
+              "kind" => "event_property_is",
+              "key" => "content.m\\.relates_to.rel_type",
+              "value" => "m.replace"
+            }
+          ],
           []
         )
       ],
@@ -261,7 +316,10 @@ defmodule SukhiFedi.Matrix.PushRules do
       "room" => [],
       "sender" => [],
       "underride" => [
-        default(".m.rule.call", [match("type", "m.call.invite")], ["notify", %{"set_tweak" => "sound", "value" => "ring"}]),
+        default(".m.rule.call", [match("type", "m.call.invite")], [
+          "notify",
+          %{"set_tweak" => "sound", "value" => "ring"}
+        ]),
         default(
           ".m.rule.encrypted_room_one_to_one",
           [%{"kind" => "room_member_count", "is" => "2"}, match("type", "m.room.encrypted")],
@@ -279,7 +337,13 @@ defmodule SukhiFedi.Matrix.PushRules do
   end
 
   defp default(id, conditions, actions, enabled \\ true),
-    do: %{"rule_id" => id, "default" => true, "enabled" => enabled, "conditions" => conditions, "actions" => actions}
+    do: %{
+      "rule_id" => id,
+      "default" => true,
+      "enabled" => enabled,
+      "conditions" => conditions,
+      "actions" => actions
+    }
 
   defp match(key, pattern), do: %{"kind" => "event_match", "key" => key, "pattern" => pattern}
 end

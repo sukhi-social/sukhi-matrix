@@ -1,26 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Client do
+defmodule SukhiMatrix.Client do
   @moduledoc """
   The Client-Server API endpoints (stage 2e): what a Matrix client needs to
-  make rooms, join them, talk in them and follow them. `SukhiFedi.Matrix.Plug`
-  routes here after `SukhiFedi.Matrix.Client.Auth` has said who is calling;
+  make rooms, join them, talk in them and follow them. `SukhiMatrix.Plug`
+  routes here after `SukhiMatrix.Auth` has said who is calling;
   each function answers `{status, body}`.
 
   Whether an event may enter a room is never decided here: the room's process
-  decides (`SukhiFedi.Matrix.Room`, through `SukhiFedi.Matrix.Rules`). What
+  decides (`SukhiMatrix.Room`, through `SukhiMatrix.Rules`). What
   is decided here is what the API itself asks: that a user acts as
   themselves, reads only rooms they are joined to, and (until federation)
   invites only users of this server.
 
-  Stream tokens (`since`, `next_batch`, `from`, `prev_batch`) are the stored
-  events' record IDs, which sort by the time they were stored
-  (`SukhiFedi.Views.MatrixEvent`).
+  Stream tokens (`since`, `next_batch`, `from`, `prev_batch`) are UUIDv7s from
+  the clock that names the stored records, which sort by the time they were
+  stored. A `/sync` answers with what lies between its `since` and its
+  `next_batch`, and `next_batch` is a place nothing can still be written
+  before (`SukhiMatrix.Repo.horizon/0`).
   """
 
-  alias SukhiFedi.Matrix
-  alias SukhiFedi.Matrix.{AccountManagement, Room, Store, Wake}
-  alias SukhiFedi.Matrix.Client.{AccountData, Auth, Directory, Ephemeral, Keys, Profile}
-  alias SukhiFedi.Matrix.Room.Events
+  alias SukhiMatrix.{Repo, Room, Store, Wake}
+  alias SukhiMatrix.Auth
+  alias SukhiMatrix.Auth.Issuer
+  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys}
+  alias SukhiMatrix.Room.Events
 
   @type reply :: {pos_integer(), map()}
 
@@ -42,30 +45,20 @@ defmodule SukhiFedi.Matrix.Client do
   @spec versions() :: reply()
   def versions, do: {200, %{"versions" => @versions, "unstable_features" => %{}}}
 
-  @doc "Where to sign in (Client-Server API, `GET /_matrix/client/v1/auth_metadata`)."
+  @doc """
+  Where to sign in (Client-Server API, `GET /_matrix/client/v1/auth_metadata`):
+  sukhi's own discovery document, less what is only between sukhi and us.
+  """
   @spec auth_metadata() :: reply()
   def auth_metadata do
-    base = Matrix.client_base_url()
+    case Issuer.metadata() do
+      {:ok, metadata} ->
+        {200, Map.reject(metadata, fn {k, _} -> String.starts_with?(k, "introspection_") end)}
 
-    {200,
-     %{
-       "issuer" => base <> "/",
-       "authorization_endpoint" => base <> "/oauth/authorize",
-       "token_endpoint" => base <> "/oauth/token",
-       "revocation_endpoint" => base <> "/oauth/revoke",
-       "registration_endpoint" => base <> registration_path(),
-       "response_types_supported" => ["code"],
-       "response_modes_supported" => ["query", "fragment"],
-       "grant_types_supported" => ["authorization_code", "refresh_token"],
-       "code_challenge_methods_supported" => ["S256"],
-       "account_management_uri" => AccountManagement.page(),
-       "account_management_actions_supported" => AccountManagement.actions()
-     }}
+      {:error, _} ->
+        error(503, "M_UNKNOWN", "Sign-in cannot be reached right now")
+    end
   end
-
-  @doc "Where `auth_metadata/0` says clients register (`SukhiFedi.Matrix.Plug` serves it)."
-  @spec registration_path() :: String.t()
-  def registration_path, do: "/_matrix/client/unstable/social.sukhi/oauth/register"
 
   # Signing in is OAuth's (`auth_metadata/0`); a client that asks the old
   # way is told there is nothing to sign in with here.
@@ -98,7 +91,9 @@ defmodule SukhiFedi.Matrix.Client do
   # Filters are taken and not applied yet: every /sync answers in full.
   @spec put_filter(Auth.t(), String.t()) :: reply()
   def put_filter(%Auth{} = who, user_id) do
-    if user_id == who.user_id, do: {200, %{"filter_id" => "0"}}, else: forbidden("Not your filter")
+    if user_id == who.user_id,
+      do: {200, %{"filter_id" => "0"}},
+      else: forbidden("Not your filter")
   end
 
   @spec get_filter(Auth.t(), String.t()) :: reply()
@@ -121,8 +116,7 @@ defmodule SukhiFedi.Matrix.Client do
         name: body["name"],
         topic: body["topic"],
         invite: invite,
-        alias: room_alias,
-        creator_profile: Profile.own(who)
+        alias: room_alias
       ]
 
       case Room.create(who.user_id, opts) do
@@ -131,8 +125,11 @@ defmodule SukhiFedi.Matrix.Client do
           :ok = Directory.list_new_room(room_id, body["visibility"] == "public")
           {200, %{"room_id" => room_id}}
 
-        {:error, :unsupported_version} -> error(400, "M_UNSUPPORTED_ROOM_VERSION", "Unsupported room version")
-        {:error, _} -> error(500, "M_UNKNOWN", "The room could not be made")
+        {:error, :unsupported_version} ->
+          error(400, "M_UNSUPPORTED_ROOM_VERSION", "Unsupported room version")
+
+        {:error, _} ->
+          error(500, "M_UNKNOWN", "The room could not be made")
       end
     end
   end
@@ -174,13 +171,25 @@ defmodule SukhiFedi.Matrix.Client do
 
   @spec send_event(Auth.t(), String.t(), String.t(), String.t(), map()) :: reply()
   def send_event(%Auth{} = who, room_id, type, txn_id, content) do
-    fields = %{"type" => type, "sender" => who.user_id, "content" => content, "txn" => txn(who, txn_id)}
+    fields = %{
+      "type" => type,
+      "sender" => who.user_id,
+      "content" => content,
+      "txn" => txn(who, txn_id)
+    }
+
     with {:ok, event_id} <- submit(room_id, fields), do: {200, %{"event_id" => event_id}}
   end
 
   @spec put_state(Auth.t(), String.t(), String.t(), String.t(), map()) :: reply()
   def put_state(%Auth{} = who, room_id, type, state_key, content) do
-    fields = %{"type" => type, "sender" => who.user_id, "content" => content, "state_key" => state_key}
+    fields = %{
+      "type" => type,
+      "sender" => who.user_id,
+      "content" => content,
+      "state_key" => state_key
+    }
+
     with {:ok, event_id} <- submit(room_id, fields), do: {200, %{"event_id" => event_id}}
   end
 
@@ -213,12 +222,14 @@ defmodule SukhiFedi.Matrix.Client do
   defp txn(%Auth{device_id: device}, txn_id), do: device <> "/" <> txn_id
 
   defp member(%Auth{} = who, target, membership) do
-    content =
-      if target == who.user_id and membership == "join",
-        do: Map.put(Profile.own(who), "membership", membership),
-        else: %{"membership" => membership}
+    content = %{"membership" => membership}
 
-    %{"type" => "m.room.member", "sender" => who.user_id, "state_key" => target, "content" => content}
+    %{
+      "type" => "m.room.member",
+      "sender" => who.user_id,
+      "state_key" => target,
+      "content" => content
+    }
   end
 
   defp submit(room_id, fields) do
@@ -283,7 +294,11 @@ defmodule SukhiFedi.Matrix.Client do
           "f" -> Store.events_after([room_id], from, limit)
         end
 
-      body = %{"chunk" => Enum.map(chunk, &client_event(&1, who)), "start" => from || start_of(chunk)}
+      body = %{
+        "chunk" => Enum.map(chunk, &client_event(&1, who)),
+        "start" => from || start_of(chunk)
+      }
+
       body = if length(chunk) == limit, do: Map.put(body, "end", List.last(chunk).id), else: body
       {200, body}
     end
@@ -326,14 +341,14 @@ defmodule SukhiFedi.Matrix.Client do
   `GET /sync`. With no `since`: every room the user is joined to (its state,
   and its newest events) and every invite. With `since`: what came after it.
   If nothing has, it waits up to `timeout` milliseconds (at most 30 s) for a
-  room to ring (`SukhiFedi.Matrix.Wake`), then looks once more.
+  room to ring (`SukhiMatrix.Wake`), then looks once more.
 
   Account data comes with it, the account's and each joined room's
-  (`SukhiFedi.Matrix.Client.AccountData`), and what end-to-end encryption
+  (`SukhiMatrix.Client.AccountData`), and what end-to-end encryption
   needs: to-device messages, whose devices changed, and the device's
-  one-time keys left (`SukhiFedi.Matrix.Client.Keys.for_sync/2`), and each
+  one-time keys left (`SukhiMatrix.Client.Keys.for_sync/2`), and each
   joined room's typing and receipts as its `ephemeral` events
-  (`SukhiFedi.Matrix.Client.Ephemeral.for_sync/3`). Filters are not applied
+  (`SukhiMatrix.Client.Ephemeral.for_sync/3`). Filters are not applied
   yet, nor presence: that part comes back empty.
   """
   @spec sync(Auth.t(), map()) :: reply()
@@ -371,21 +386,20 @@ defmodule SukhiFedi.Matrix.Client do
     end
   end
 
-  # The next token is the newest record anything in the answer came from, so
-  # nothing here comes back on the next sync; and at least the moment the
-  # sync began, so a user with nothing yet still gets a token to wait on.
+  # `next` is taken before anything is read, so whatever is written from then
+  # on is past it, and comes with the next sync.
   defp initial_sync(who) do
-    began = Ecto.UUID.generate(version: 7, precision: :monotonic)
+    next = Repo.horizon()
     memberships = Store.memberships(who.user_id)
 
     timelines =
       for {room_id, "join", _} <- memberships do
-        events = room_id |> Store.events_before(nil, @sync_timeline + 1) |> Enum.reverse()
+        events = room_id |> Store.events_before(next, @sync_timeline + 1) |> Enum.reverse()
         {room_id, trim(events)}
       end
 
-    {global, room_data, data_at} = AccountData.for_sync(who, nil)
-    {ephemeral, ephemeral_at} = Ephemeral.for_sync(who, Enum.map(timelines, &elem(&1, 0)), nil)
+    {global, room_data} = AccountData.for_sync(who, nil, next)
+    ephemeral = Ephemeral.for_sync(who, Enum.map(timelines, &elem(&1, 0)), nil, next)
 
     joined =
       Map.new(timelines, fn {room_id, {limited, timeline}} ->
@@ -393,41 +407,43 @@ defmodule SukhiFedi.Matrix.Client do
         {room_id, joined_room(who, room_id, timeline, limited, :full, extra)}
       end)
 
-    invites = invites(memberships, nil)
-    records = Enum.flat_map(timelines, fn {_, {_, timeline}} -> timeline end) ++ Enum.map(invites, &elem(&1, 1))
-    keys = Keys.for_sync(who, nil)
-
-    next =
-      newest_token(records, nil)
-      |> newer(data_at)
-      |> newer(ephemeral_at)
-      |> newer(keys.token)
-      |> newer(began)
+    invites = invites(memberships, nil, next)
+    keys = Keys.for_sync(who, nil, next)
     body(next, joined, invited_rooms(invites), %{}, global, keys)
   end
 
   # Rooms the user has been in throughout come with their new events; a room
   # they joined since `since` comes with its whole state, as on a first sync.
-  # Stored IDs are taken out of the events before they go to the client, and
-  # the newest of them is the next token.
+  # When there are more events than one answer carries, `next` is the last one
+  # given, and nothing past it is given of anything else either.
   defp incremental_sync(who, since) do
+    horizon = Repo.horizon()
     memberships = Store.memberships(who.user_id)
     joined_ids = for {room_id, "join", _} <- memberships, do: room_id
-    events = Store.events_after(joined_ids, since, @sync_batch)
+    {events, next} = batch(Store.events_after(joined_ids, since, @sync_batch + 1), horizon)
     by_room = Enum.group_by(events, & &1.room_id)
 
-    {global, room_data, data_at} = AccountData.for_sync(who, since)
+    {global, room_data} = AccountData.for_sync(who, since, next)
 
     # a room joined since `since` comes whole: who is typing and every receipt
-    new_rooms = for {room_id, events} <- by_room, Enum.any?(events, &own_join?(&1, who.user_id)), do: room_id
-    {old_ephemeral, old_at} = Ephemeral.for_sync(who, joined_ids -- new_rooms, since)
-    {new_ephemeral, new_at} = Ephemeral.for_sync(who, new_rooms, nil)
-    ephemeral = Map.merge(old_ephemeral, new_ephemeral)
+    new_rooms =
+      for {room_id, events} <- by_room,
+          Enum.any?(events, &own_join?(&1, who.user_id)),
+          do: room_id
+
+    ephemeral =
+      Map.merge(
+        Ephemeral.for_sync(who, joined_ids -- new_rooms, since, next),
+        Ephemeral.for_sync(who, new_rooms, nil, next)
+      )
 
     # a room whose account data or ephemeral events changed comes too, though
     # nothing was said in it
     room_ids =
-      Enum.uniq(Map.keys(by_room) ++ Enum.filter(Map.keys(room_data), &(&1 in joined_ids)) ++ Map.keys(ephemeral))
+      Enum.uniq(
+        Map.keys(by_room) ++
+          Enum.filter(Map.keys(room_data), &(&1 in joined_ids)) ++ Map.keys(ephemeral)
+      )
 
     joined =
       for room_id <- room_ids, into: %{} do
@@ -437,16 +453,9 @@ defmodule SukhiFedi.Matrix.Client do
         {room_id, joined_room(who, room_id, room_events, false, kind, extra)}
       end
 
-    invites = invites(memberships, since)
-    left = leaves(memberships, since)
-    keys = Keys.for_sync(who, since)
-
-    next =
-      newest_token(events ++ Enum.map(invites ++ left, &elem(&1, 1)), since)
-      |> newer(data_at)
-      |> newer(old_at)
-      |> newer(new_at)
-      |> newer(keys.token)
+    invites = invites(memberships, since, next)
+    left = leaves(memberships, since, next)
+    keys = Keys.for_sync(who, since, next)
 
     body = body(next, joined, invited_rooms(invites), left_rooms(left, who), global, keys)
     quiet? = keys.to_device == [] and keys.changed == [] and keys.left == []
@@ -456,8 +465,27 @@ defmodule SukhiFedi.Matrix.Client do
       else: {:news, body}
   end
 
-  defp own_join?(%{event_type: "m.room.member", state_key: user, pdu: %{"content" => %{"membership" => "join"}}}, user),
-    do: true
+  # Events past the horizon are the next sync's.
+  defp batch(events, horizon) do
+    case Enum.take_while(events, &(&1.id <= horizon)) do
+      ready when length(ready) > @sync_batch ->
+        ready = Enum.take(ready, @sync_batch)
+        {ready, List.last(ready).id}
+
+      ready ->
+        {ready, horizon}
+    end
+  end
+
+  defp own_join?(
+         %{
+           event_type: "m.room.member",
+           state_key: user,
+           pdu: %{"content" => %{"membership" => "join"}}
+         },
+         user
+       ),
+       do: true
 
   defp own_join?(_, _), do: false
 
@@ -471,13 +499,18 @@ defmodule SukhiFedi.Matrix.Client do
     state =
       case {kind, Room.state(room_id)} do
         {:full, {:ok, state}} ->
-          for {_, pdu} <- state, not MapSet.member?(in_timeline, pdu["event_id"]), do: client_event(pdu)
+          for {_, pdu} <- state,
+              not MapSet.member?(in_timeline, pdu["event_id"]),
+              do: client_event(pdu)
 
         _ ->
           []
       end
 
-    timeline_body = %{"events" => Enum.map(timeline, &client_event(&1, who)), "limited" => limited}
+    timeline_body = %{
+      "events" => Enum.map(timeline, &client_event(&1, who)),
+      "limited" => limited
+    }
 
     timeline_body =
       case timeline do
@@ -495,15 +528,15 @@ defmodule SukhiFedi.Matrix.Client do
   end
 
   # The membership events that changed since `since` (all of them, on a
-  # first sync), each with its room: invites, and leaves or bans.
-  defp invites(memberships, since), do: changed(memberships, ["invite"], since)
-  defp leaves(memberships, since), do: changed(memberships, ["leave", "ban"], since)
+  # first sync) up to `upto`, each with its room: invites, and leaves or bans.
+  defp invites(memberships, since, upto), do: changed(memberships, ["invite"], since, upto)
+  defp leaves(memberships, since, upto), do: changed(memberships, ["leave", "ban"], since, upto)
 
-  defp changed(memberships, kinds, since) do
+  defp changed(memberships, kinds, since, upto) do
     for {room_id, m, event_id} <- memberships,
         m in kinds,
         record <- [Store.event(event_id)],
-        record != nil and after?(record.id, since),
+        record != nil and after?(record.id, since) and record.id <= upto,
         do: {room_id, record}
   end
 
@@ -536,16 +569,6 @@ defmodule SukhiFedi.Matrix.Client do
   defp after?(_id, nil), do: true
   defp after?(id, since), do: id > since
 
-  # Record IDs are UUIDv7 in one case, so as strings they sort by time.
-  defp newest_token(records, since) do
-    Enum.reduce(records, since, fn %{id: id}, acc -> if acc == nil or id > acc, do: id, else: acc end) || ""
-  end
-
-  # The account data's place in the stream, if it is newer.
-  defp newer(token, nil), do: token
-  defp newer(token, at) when token == "" or at > token, do: at
-  defp newer(token, _at), do: token
-
   defp body(next, joined, invited, left, account_data, keys) do
     %{
       "next_batch" => next,
@@ -561,8 +584,8 @@ defmodule SukhiFedi.Matrix.Client do
 
   # ── shapes ──────────────────────────────────────────────────────────────
 
-  # A token the client got from us: a stored record's ID. "" (our token when
-  # there was nothing) is read as none.
+  # A token the client got from us: a UUIDv7. "" (the `start` of an empty
+  # page of messages) is read as none.
   defp token(nil), do: {:ok, nil}
   defp token(""), do: {:ok, nil}
 
@@ -600,7 +623,7 @@ defmodule SukhiFedi.Matrix.Client do
   end
 
   defp local_users(ids) when is_list(ids) do
-    if Enum.all?(ids, &(is_binary(&1) and Matrix.local_user?(&1))),
+    if Enum.all?(ids, &(is_binary(&1) and SukhiMatrix.local_user?(&1))),
       do: {:ok, ids},
       else: forbidden("Only users of this server can be invited for now")
   end

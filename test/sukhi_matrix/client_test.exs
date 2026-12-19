@@ -1,29 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.ClientTest do
-  # The Client-Server API endpoints, called as SukhiFedi.Matrix.Plug calls
-  # them once SukhiFedi.Matrix.Client.Auth has said who is calling. Rooms
+defmodule SukhiMatrix.ClientTest do
+  # The Client-Server API endpoints, called as SukhiMatrix.Plug calls
+  # them once SukhiMatrix.Auth has said who is calling. Rooms
   # live in a store that is empty for each test; the server key is a fresh
   # one held in memory, as ServerKeys holds it after its first read.
-  use SukhiFedi.ViewsCase, async: false
+  use SukhiMatrix.DataCase, async: false
 
-  alias SukhiFedi.Matrix.{Client, Room, ServerKeys}
-  alias SukhiFedi.Matrix.Client.Auth
+  alias SukhiMatrix.{Client, ServerKeys}
+  alias SukhiMatrix.Auth
 
-  @alice %Auth{user_id: "@alice:sukhi.social", device_id: "ALICEPHONE", account: %{display_name: "Alice"}}
-  @bob %Auth{user_id: "@bob:sukhi.social", device_id: "BOBLAPTOP1", account: %{display_name: nil}}
-  @carol %Auth{user_id: "@carol:sukhi.social", device_id: "CAROLDESK1", account: %{}}
+  @alice %Auth{user_id: "@alice:sukhi.social", device_id: "ALICEPHONE", sub: "sub"}
+  @bob %Auth{user_id: "@bob:sukhi.social", device_id: "BOBLAPTOP1", sub: "sub"}
+  @carol %Auth{user_id: "@carol:sukhi.social", device_id: "CAROLDESK1", sub: "sub"}
 
   setup do
-    prev = Application.get_env(:sukhi_fedi, :domain)
-    Application.put_env(:sukhi_fedi, :domain, "sukhi.social")
     :persistent_term.put({ServerKeys, :keys}, %{current: ServerKeys.new_key(), old: []})
 
     on_exit(fn ->
       ServerKeys.forget()
-      if prev, do: Application.put_env(:sukhi_fedi, :domain, prev), else: Application.delete_env(:sukhi_fedi, :domain)
     end)
 
-    for child <- Room.children(), do: start_supervised!(child)
     :ok
   end
 
@@ -33,24 +29,42 @@ defmodule SukhiFedi.Matrix.ClientTest do
   end
 
   defp say(who, room_id, text, txn) do
-    Client.send_event(who, room_id, "m.room.message", txn, %{"msgtype" => "m.text", "body" => text})
+    Client.send_event(who, room_id, "m.room.message", txn, %{
+      "msgtype" => "m.text",
+      "body" => text
+    })
   end
 
-  defp bodies(events), do: for(%{"type" => "m.room.message", "content" => %{"body" => b}} <- events, do: b)
+  defp bodies(events),
+    do: for(%{"type" => "m.room.message", "content" => %{"body" => b}} <- events, do: b)
 
   test "whoami and versions say who and what" do
-    assert {200, %{"user_id" => "@alice:sukhi.social", "device_id" => "ALICEPHONE"}} = Client.whoami(@alice)
+    assert {200, %{"user_id" => "@alice:sukhi.social", "device_id" => "ALICEPHONE"}} =
+             Client.whoami(@alice)
+
     assert {200, %{"versions" => versions}} = Client.versions()
     assert "v1.1" in versions and "v1.15" in versions
   end
 
-  test "auth_metadata points at sukhi's OAuth, and at registration" do
+  test "auth_metadata is sukhi's discovery document, without introspection" do
+    SukhiMatrix.Auth.Issuer.forget()
+    on_exit(&SukhiMatrix.Auth.Issuer.forget/0)
+
+    Req.Test.stub(SukhiMatrix.Auth, fn conn ->
+      Req.Test.json(conn, %{
+        "issuer" => "https://sukhi.social/",
+        "registration_endpoint" => "https://sukhi.social/oauth/register",
+        "introspection_endpoint" => "https://sukhi.social/oauth/introspect",
+        "introspection_endpoint_auth_methods_supported" => ["client_secret_basic"]
+      })
+    end)
+
     assert {200, meta} = Client.auth_metadata()
-    assert meta["issuer"] == "https://sukhi.social/"
-    assert meta["authorization_endpoint"] == "https://sukhi.social/oauth/authorize"
-    assert meta["registration_endpoint"] == "https://sukhi.social" <> Client.registration_path()
-    assert meta["code_challenge_methods_supported"] == ["S256"]
-    assert "fragment" in meta["response_modes_supported"]
+
+    assert meta == %{
+             "issuer" => "https://sukhi.social/",
+             "registration_endpoint" => "https://sukhi.social/oauth/register"
+           }
   end
 
   test "a room is made, an invited user sees the invite, joins and talks" do
@@ -68,7 +82,37 @@ defmodule SukhiFedi.Matrix.ClientTest do
 
     assert {200, %{"joined" => joined}} = Client.joined_members(@alice, room_id)
     assert Map.keys(joined) |> Enum.sort() == [@alice.user_id, @bob.user_id]
-    assert joined[@alice.user_id]["display_name"] == "Alice"
+  end
+
+  test "a sync with more events than one answer carries loses nothing, of events or the rest" do
+    room_id = room!(@alice)
+    assert {200, %{"next_batch" => since}} = Client.sync(@alice, %{})
+
+    for n <- 1..205, do: assert({200, _} = say(@alice, room_id, "#{n}", "bulk-#{n}"))
+
+    assert {200, _} =
+             SukhiMatrix.Client.AccountData.put(@alice, @alice.user_id, "com.example.after", %{
+               "a" => 1
+             })
+
+    assert {200, first} = Client.sync(@alice, %{"since" => since})
+
+    assert bodies(first["rooms"]["join"][room_id]["timeline"]["events"]) ==
+             Enum.map(1..200, &"#{&1}")
+
+    # written after the last event given: it comes with the next answer
+    assert first["account_data"]["events"] == []
+
+    assert {200, second} = Client.sync(@alice, %{"since" => first["next_batch"]})
+
+    assert bodies(second["rooms"]["join"][room_id]["timeline"]["events"]) ==
+             Enum.map(201..205, &"#{&1}")
+
+    assert [%{"type" => "com.example.after"}] = second["account_data"]["events"]
+
+    assert {200, third} = Client.sync(@alice, %{"since" => second["next_batch"]})
+    assert third["rooms"]["join"] == %{}
+    assert third["account_data"]["events"] == []
   end
 
   test "the same transaction sent again is the same event" do
@@ -114,8 +158,12 @@ defmodule SukhiFedi.Matrix.ClientTest do
 
   test "only users of this server can be invited, and room aliases are not served" do
     assert {403, _} = Client.create_room(@alice, %{"invite" => ["@dave:elsewhere.example"]})
-    assert {400, %{"errcode" => "M_INVALID_PARAM"}} = Client.create_room(@alice, %{"invite" => "@bob:sukhi.social"})
-    assert {400, %{"errcode" => "M_UNSUPPORTED_ROOM_VERSION"}} = Client.create_room(@alice, %{"room_version" => "1"})
+
+    assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
+             Client.create_room(@alice, %{"invite" => "@bob:sukhi.social"})
+
+    assert {400, %{"errcode" => "M_UNSUPPORTED_ROOM_VERSION"}} =
+             Client.create_room(@alice, %{"room_version" => "1"})
 
     room_id = room!(@alice)
     assert {403, _} = Client.invite(@alice, room_id, %{"user_id" => "@dave:elsewhere.example"})
@@ -126,7 +174,9 @@ defmodule SukhiFedi.Matrix.ClientTest do
     room_id = room!(@alice)
     {200, %{"event_id" => said}} = say(@alice, room_id, "消す", "t1")
 
-    assert {200, %{"event_id" => _}} = Client.redact(@alice, room_id, said, "t2", %{"reason" => "まちがい"})
+    assert {200, %{"event_id" => _}} =
+             Client.redact(@alice, room_id, said, "t2", %{"reason" => "まちがい"})
+
     assert {200, %{"chunk" => chunk}} = Client.messages(@alice, room_id, %{})
     assert %{"content" => content} = Enum.find(chunk, &(&1["event_id"] == said))
     assert content == %{}
@@ -136,9 +186,14 @@ defmodule SukhiFedi.Matrix.ClientTest do
     room_id = room!(@alice)
     for n <- 1..5, do: {200, _} = say(@alice, room_id, "m#{n}", "t#{n}")
 
-    assert {200, %{"chunk" => page1, "end" => end1}} = Client.messages(@alice, room_id, %{"limit" => "2"})
+    assert {200, %{"chunk" => page1, "end" => end1}} =
+             Client.messages(@alice, room_id, %{"limit" => "2"})
+
     assert bodies(page1) == ["m5", "m4"]
-    assert {200, %{"chunk" => page2}} = Client.messages(@alice, room_id, %{"limit" => "2", "from" => end1})
+
+    assert {200, %{"chunk" => page2}} =
+             Client.messages(@alice, room_id, %{"limit" => "2", "from" => end1})
+
     assert bodies(page2) == ["m3", "m2"]
 
     assert {200, %{"chunk" => forward}} =
@@ -163,7 +218,7 @@ defmodule SukhiFedi.Matrix.ClientTest do
 
     assert {200, nothing} = Client.sync(@alice, %{"since" => since})
     assert nothing["rooms"]["join"] == %{}
-    assert nothing["next_batch"] == since
+    assert nothing["next_batch"] > since
 
     {200, _} = say(@alice, room_id, "つぎ", "t2")
     assert {200, next} = Client.sync(@alice, %{"since" => since})
@@ -238,7 +293,9 @@ defmodule SukhiFedi.Matrix.ClientTest do
   end
 
   test "capabilities list the room versions this server makes" do
-    assert {200, %{"capabilities" => %{"m.room_versions" => versions}}} = Client.capabilities(@alice)
+    assert {200, %{"capabilities" => %{"m.room_versions" => versions}}} =
+             Client.capabilities(@alice)
+
     assert versions["default"] == "12"
     assert versions["available"]["12"] == "stable"
   end

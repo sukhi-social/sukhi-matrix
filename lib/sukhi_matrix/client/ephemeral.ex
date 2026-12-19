@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-defmodule SukhiFedi.Matrix.Client.Ephemeral do
+defmodule SukhiMatrix.Client.Ephemeral do
   @moduledoc """
   What a room's members tell each other that is not an event of the room:
-  who is typing (`SukhiFedi.Matrix.Typing`, in memory) and how far each has
-  read (receipts, `SukhiFedi.Matrix.Store.Receipts`), and the read marker,
+  who is typing (`SukhiMatrix.Typing`, in memory) and how far each has
+  read (receipts, `SukhiMatrix.Store.Receipts`), and the read marker,
   which is the user's own room account data `m.fully_read`. Each function
-  answers `{status, body}`, as `SukhiFedi.Matrix.Client`'s do.
+  answers `{status, body}`, as `SukhiMatrix.Client`'s do.
 
   Every endpoint here is for the caller's own place in a room they are
   joined to: that is checked here, once, before anything is kept. Whatever
   is kept rings the `/sync`s of whoever will see it
-  (`SukhiFedi.Matrix.Wake`): the room's members, or the user alone for a
+  (`SukhiMatrix.Wake`): the room's members, or the user alone for a
   private receipt and the read marker.
 
   `/sync` gives these as the joined rooms' `ephemeral` events: `m.typing`
@@ -18,9 +18,9 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
   a private receipt only to its owner.
   """
 
-  alias SukhiFedi.Matrix.{Room, Store, Typing, Wake}
-  alias SukhiFedi.Matrix.Client.Auth
-  alias SukhiFedi.Matrix.Store.Receipts
+  alias SukhiMatrix.{Repo, Room, Store, Typing, Wake}
+  alias SukhiMatrix.Auth
+  alias SukhiMatrix.Store.Receipts
 
   @type reply :: {pos_integer(), map()}
 
@@ -36,7 +36,8 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
     with :ok <- own(who, user_id),
          {:ok, how} <- typing_body(body),
          {:ok, members} <- joined(who, room_id) do
-      :ok = Typing.set(room_id, who.user_id, how)
+      # Typing is in memory, but it takes a place in the stream like the rest.
+      :ok = Repo.locked(fn -> Typing.set(room_id, who.user_id, how) end)
       Wake.ring(members)
       {200, %{}}
     end
@@ -100,7 +101,9 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
   end
 
   defp mark(who, room_id, _members, {@fully_read, _, record}) do
-    :ok = Store.put_account_data(who.user_id, room_id, @fully_read, %{"event_id" => record.event_id})
+    :ok =
+      Store.put_account_data(who.user_id, room_id, @fully_read, %{"event_id" => record.event_id})
+
     Wake.ring([who.user_id])
   end
 
@@ -120,10 +123,15 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
   # A receipt is on the whole room (""), on the room's main timeline
   # ("main"), or in the thread whose root is that event.
   defp thread(_type, nil), do: {:ok, ""}
-  defp thread(@fully_read, _), do: error(400, "M_INVALID_PARAM", "The read marker is not in a thread")
+
+  defp thread(@fully_read, _),
+    do: error(400, "M_INVALID_PARAM", "The read marker is not in a thread")
+
   defp thread(_type, "main"), do: {:ok, "main"}
   defp thread(_type, "$" <> _ = root), do: {:ok, root}
-  defp thread(_type, _), do: error(400, "M_INVALID_PARAM", "thread_id must be main or an event ID")
+
+  defp thread(_type, _),
+    do: error(400, "M_INVALID_PARAM", "thread_id must be main or an event ID")
 
   defp in_room(event_id, room_id) do
     case Store.event(event_id) do
@@ -137,47 +145,54 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
   @doc """
   The `ephemeral` events `/sync` gives, by room: among `room_ids`, the
   rooms whose typists or receipts changed after `since` (all of them,
-  `since` nil). Also the newest place in the stream among them, or nil.
+  `since` nil) and no later than `upto`.
   """
-  @spec for_sync(Auth.t(), [String.t()], String.t() | nil) :: {%{String.t() => [map()]}, String.t() | nil}
-  def for_sync(%Auth{} = who, room_ids, since) do
-    typing = Typing.changed(room_ids, since)
+  @spec for_sync(Auth.t(), [String.t()], String.t() | nil, String.t()) :: %{String.t() => [map()]}
+  def for_sync(%Auth{} = who, room_ids, since, upto) do
+    typing =
+      for {room_id, {users, at}} <- Typing.changed(room_ids, since),
+          at <= upto,
+          into: %{},
+          do: {room_id, users}
 
     receipts =
       room_ids
       |> Receipts.receipts(since)
-      |> Enum.filter(&(&1.receipt_type == "m.read" or &1.user_id == who.user_id))
+      |> Enum.filter(
+        &(&1.stream <= upto and (&1.receipt_type == "m.read" or &1.user_id == who.user_id))
+      )
       |> Enum.group_by(& &1.room_id)
 
-    by_room =
-      for room_id <- Enum.uniq(Map.keys(typing) ++ Map.keys(receipts)), into: %{} do
-        typing_event =
-          case typing[room_id] do
-            {users, _at} -> [%{"type" => "m.typing", "content" => %{"user_ids" => users}}]
-            nil -> []
-          end
+    for room_id <- Enum.uniq(Map.keys(typing) ++ Map.keys(receipts)), into: %{} do
+      typing_event =
+        case typing[room_id] do
+          nil -> []
+          users -> [%{"type" => "m.typing", "content" => %{"user_ids" => users}}]
+        end
 
-        receipt_event =
-          case receipts[room_id] do
-            nil -> []
-            rows -> [%{"type" => "m.receipt", "content" => receipt_content(rows)}]
-          end
+      receipt_event =
+        case receipts[room_id] do
+          nil -> []
+          rows -> [%{"type" => "m.receipt", "content" => receipt_content(rows)}]
+        end
 
-        {room_id, typing_event ++ receipt_event}
-      end
-
-    stamps =
-      Enum.map(Map.values(typing), &elem(&1, 1)) ++
-        Enum.map(Enum.concat(Map.values(receipts)), & &1.stream)
-
-    {by_room, Enum.max(stamps, fn -> nil end)}
+      {room_id, typing_event ++ receipt_event}
+    end
   end
 
   # {event_id: {type: {user_id: {ts, thread_id?}}}}
   defp receipt_content(rows) do
     Enum.reduce(rows, %{}, fn row, acc ->
-      read = if row.thread_id == "", do: %{"ts" => row.ts}, else: %{"ts" => row.ts, "thread_id" => row.thread_id}
-      put_in(acc, [Access.key(row.event_id, %{}), Access.key(row.receipt_type, %{}), row.user_id], read)
+      read =
+        if row.thread_id == "",
+          do: %{"ts" => row.ts},
+          else: %{"ts" => row.ts, "thread_id" => row.thread_id}
+
+      put_in(
+        acc,
+        [Access.key(row.event_id, %{}), Access.key(row.receipt_type, %{}), row.user_id],
+        read
+      )
     end)
   end
 
@@ -187,8 +202,12 @@ defmodule SukhiFedi.Matrix.Client.Ephemeral do
   defp joined(%Auth{user_id: user}, room_id) do
     case Room.state(room_id) do
       {:ok, state} ->
-        members = for {{"m.room.member", m}, %{"content" => %{"membership" => "join"}}} <- state, do: m
-        if user in members, do: {:ok, members}, else: error(403, "M_FORBIDDEN", "You are not joined to this room")
+        members =
+          for {{"m.room.member", m}, %{"content" => %{"membership" => "join"}}} <- state, do: m
+
+        if user in members,
+          do: {:ok, members},
+          else: error(403, "M_FORBIDDEN", "You are not joined to this room")
 
       {:error, :not_found} ->
         error(404, "M_NOT_FOUND", "Unknown room")
