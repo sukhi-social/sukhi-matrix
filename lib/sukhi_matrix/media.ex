@@ -10,6 +10,9 @@ defmodule SukhiMatrix.Media do
   nothing of who sent it.
   """
 
+  import Ecto.Query, only: [from: 2]
+
+  alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Media.{Scrub, Storage}
   alias SukhiMatrix.Repo
   alias SukhiMatrix.Schema
@@ -25,9 +28,9 @@ defmodule SukhiMatrix.Media do
   Store `user_id`'s file. An image loses its Exif and other metadata first
   (where the picture was taken, on what), whoever sent it.
   """
-  @spec store(String.t(), binary(), String.t() | nil, String.t() | nil) ::
+  @spec store(String.t(), binary(), String.t() | nil, String.t() | nil, String.t() | nil) ::
           {:ok, String.t()} | {:error, term()}
-  def store(user_id, bytes, content_type, filename) do
+  def store(user_id, bytes, content_type, filename, source_url \\ nil) do
     type = content_type(content_type)
     bytes = if String.starts_with?(type, "image/"), do: Scrub.scrub(bytes), else: bytes
     media_id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
@@ -39,13 +42,35 @@ defmodule SukhiMatrix.Media do
         user_id: user_id,
         content_type: type,
         filename: filename(filename),
-        size: byte_size(bytes)
+        size: byte_size(bytes),
+        source_url: source_url
       }
 
       case Repo.insert(Schema.Media.changeset(%Schema.Media{}, attrs)) do
         {:ok, _} -> {:ok, media_id}
         {:error, changeset} -> {:error, changeset}
       end
+    end
+  end
+
+  @doc """
+  The ID of `user_id`'s copy of the file at `url` on sukhi, made the first
+  time: a sukhi upload never changes, so one copy serves.
+  """
+  @spec copy(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def copy(user_id, url) do
+    query =
+      from m in Schema.Media, where: m.source_url == ^url and m.user_id == ^user_id, limit: 1
+
+    case Repo.one(query) do
+      %{media_id: media_id} ->
+        {:ok, media_id}
+
+      nil ->
+        with {:ok, bytes, type} <- Issuer.file(url),
+             true <- byte_size(bytes) in 1..@max_bytes || {:error, :size} do
+          store(user_id, bytes, type, Path.basename(URI.parse(url).path || ""), url)
+        end
     end
   end
 

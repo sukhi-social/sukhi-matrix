@@ -523,11 +523,12 @@ defmodule SukhiMatrix.Schema.Media do
     field :content_type, :string
     field :filename, :string
     field :size, :integer
+    field :source_url, :string
   end
 
   def changeset(media, attrs) do
     media
-    |> cast(attrs, [:media_id, :user_id, :content_type, :filename, :size])
+    |> cast(attrs, [:media_id, :user_id, :content_type, :filename, :size, :source_url])
     |> validate_required([:media_id, :user_id, :content_type, :size])
     |> unique_constraint(:media_id, name: "matrix_media_media_id_index")
   end

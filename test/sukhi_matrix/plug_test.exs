@@ -122,6 +122,8 @@ defmodule SukhiMatrix.PlugTest do
   test "an endpoint that needs a user is 401 M_MISSING_TOKEN without one" do
     for {method, path} <- [
           {:get, "/_matrix/client/v3/account/whoami"},
+          {:get, "/_matrix/client/v3/profile/%40alice%3Asukhi.social"},
+          {:put, "/_matrix/client/v3/profile/%40alice%3Asukhi.social/displayname"},
           {:post, "/_matrix/media/v3/upload"},
           {:get, "/_matrix/client/v1/media/config"},
           {:get, "/_matrix/client/v1/media/download/sukhi.social/abc/cat.png"},

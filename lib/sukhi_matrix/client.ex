@@ -22,7 +22,7 @@ defmodule SukhiMatrix.Client do
   alias SukhiMatrix.{Repo, Room, Store, Wake}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Auth.Issuer
-  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys}
+  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Profile}
   alias SukhiMatrix.Room.Events
 
   @type reply :: {pos_integer(), map()}
@@ -116,7 +116,8 @@ defmodule SukhiMatrix.Client do
         name: body["name"],
         topic: body["topic"],
         invite: invite,
-        alias: room_alias
+        alias: room_alias,
+        creator_profile: Profile.own(who)
       ]
 
       case Room.create(who.user_id, opts) do
@@ -222,7 +223,10 @@ defmodule SukhiMatrix.Client do
   defp txn(%Auth{device_id: device}, txn_id), do: device <> "/" <> txn_id
 
   defp member(%Auth{} = who, target, membership) do
-    content = %{"membership" => membership}
+    content =
+      if target == who.user_id and membership == "join",
+        do: Map.put(Profile.own(who), "membership", membership),
+        else: %{"membership" => membership}
 
     %{
       "type" => "m.room.member",

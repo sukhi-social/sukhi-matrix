@@ -23,7 +23,7 @@ defmodule SukhiMatrix.Plug do
   `auth_metadata` and `login` needs a user: `SukhiMatrix.Auth` says who,
   here, before the endpoint runs, and nothing behind it asks again.
 
-  Profiles and devices are not served yet (docs/MIGRATION.md).
+  Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
 
   Every other path gets what the spec gives for an endpoint a server does not
   implement: 404 `M_UNRECOGNIZED`; a known path with the wrong method gets
@@ -36,7 +36,7 @@ defmodule SukhiMatrix.Plug do
   import Plug.Conn
 
   alias SukhiMatrix.{Auth, Client, ServerKeys}
-  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media}
+  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media, Profile}
 
   @unrecognized JSON.encode!(%{"errcode" => "M_UNRECOGNIZED", "error" => "Unrecognized request"})
 
@@ -148,6 +148,17 @@ defmodule SukhiMatrix.Plug do
        "PUT" => fn conn, who ->
          AccountData.set_rule(who, scope, kind, rule_id, field, body(conn))
        end
+     }}
+  end
+
+  defp user(["profile", user_id]),
+    do: {:user, %{"GET" => fn _, who -> Profile.get(who, user_id) end}}
+
+  defp user(["profile", user_id, field]) do
+    {:user,
+     %{
+       "GET" => fn _, who -> Profile.get(who, user_id, field) end,
+       "PUT" => fn _, who -> Profile.put(who, user_id, field) end
      }}
   end
 

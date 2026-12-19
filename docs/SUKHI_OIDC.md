@@ -13,6 +13,11 @@ directly; sukhi-matrix only checks the tokens they bring.
    `SUKHI_CLIENT_ID` / `_SECRET` here.
 3. Matrix client registration at `/oauth/register`.
 
+[sukhi-fedi#313](https://github.com/sukhi-social/sukhi-fedi/pull/313) adds
+`GET <issuer>oauth/resource/users/{username}`, for the same client:
+`{"username", "display_name", "avatar_url"}`, or 404. Without it nobody has a
+profile here, and nothing else changes.
+
 Not there yet: ID tokens, JWKS, `userinfo` (full OpenID Connect).
 sukhi-matrix does not use them.
 
