@@ -510,3 +510,25 @@ defmodule SukhiMatrix.Schema.Account do
     field :localpart, :string
   end
 end
+
+defmodule SukhiMatrix.Schema.Media do
+  @moduledoc "What is known of a file a user uploaded; its bytes are `SukhiMatrix.Media.Storage`'s."
+  use Ecto.Schema
+  import Ecto.Changeset
+
+  @primary_key {:id, Ecto.UUID, autogenerate: [version: 7, precision: :monotonic]}
+  schema "matrix_media" do
+    field :media_id, :string
+    field :user_id, :string
+    field :content_type, :string
+    field :filename, :string
+    field :size, :integer
+  end
+
+  def changeset(media, attrs) do
+    media
+    |> cast(attrs, [:media_id, :user_id, :content_type, :filename, :size])
+    |> validate_required([:media_id, :user_id, :content_type, :size])
+    |> unique_constraint(:media_id, name: "matrix_media_media_id_index")
+  end
+end

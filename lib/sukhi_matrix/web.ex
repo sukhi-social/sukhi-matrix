@@ -4,7 +4,8 @@ defmodule SukhiMatrix.Web do
   @moduledoc """
   What every request passes before `SukhiMatrix.Plug` routes it: CORS (a web
   client is on another origin, and sends a Bearer token, never a cookie) and
-  the reading of a JSON body, up to `@max_body` bytes.
+  the reading of a JSON body, up to `@max_body` bytes. An upload's body is
+  the file, whatever its type: it is left for `SukhiMatrix.Client.Media`.
 
   There is no rate limit here: it belongs to the proxy in front.
   """
@@ -54,6 +55,8 @@ defmodule SukhiMatrix.Web do
       {:error, status, errcode, message} -> refuse(conn, status, errcode, message)
     end
   end
+
+  defp parse(%Plug.Conn{path_info: ["_matrix", "media" | _]} = conn), do: {:ok, conn}
 
   defp parse(conn) do
     {:ok, Plug.Parsers.call(conn, @parsers)}

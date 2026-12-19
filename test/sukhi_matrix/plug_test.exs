@@ -56,6 +56,16 @@ defmodule SukhiMatrix.PlugTest do
     assert %{"errcode" => "M_TOO_LARGE"} = json!(conn)
   end
 
+  test "an upload's body is left unread, whatever it says it is" do
+    conn =
+      conn(:post, "/_matrix/media/v3/upload", "{not json")
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> web()
+
+    # past the body parser, to the sign-in check
+    assert conn.status == 401
+  end
+
   test "federation version names the software and its version" do
     conn = get("/_matrix/federation/v1/version")
 
@@ -112,6 +122,10 @@ defmodule SukhiMatrix.PlugTest do
   test "an endpoint that needs a user is 401 M_MISSING_TOKEN without one" do
     for {method, path} <- [
           {:get, "/_matrix/client/v3/account/whoami"},
+          {:post, "/_matrix/media/v3/upload"},
+          {:get, "/_matrix/client/v1/media/config"},
+          {:get, "/_matrix/client/v1/media/download/sukhi.social/abc/cat.png"},
+          {:get, "/_matrix/client/v1/media/thumbnail/sukhi.social/abc"},
           {:get, "/_matrix/client/v3/sync"},
           {:post, "/_matrix/client/v3/createRoom"},
           {:put, "/_matrix/client/v3/rooms/%21abc%3Asukhi.social/send/m.room.message/t1"},

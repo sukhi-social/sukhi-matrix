@@ -20,7 +20,7 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 | `hackney ~> 4.9` vs `polyjuice_server` `hackney ~> 1.12` | conflict goes away |
 
 ## Steps
-1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. ~~OIDC auth~~ (sukhi-matrix side; sukhi's side is in step 6 and not started). 4. Client API: core done (below); devices, profiles, media, settings left. 5. Federation + pull.
+1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. ~~OIDC auth~~ (sukhi-matrix side; sukhi's side is in step 6 and not started). 4. Client API: core done (below); devices, profiles, settings left. 5. Federation + pull.
 6. In sukhi-fedi: remove `:matrix` addon, add OIDC provider, route `/_matrix/*` to sukhi-matrix. 7. Archive tacchaka-matrix with a pointer here.
 
 ## Step 2 notes
@@ -29,19 +29,19 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 - One-time key claims use `FOR UPDATE SKIP LOCKED` instead of `:global`.
 
 ## Step 4 notes
-Served: rooms, `/sync`, `/messages`, account data, push rules, E2EE keys and to-device, typing, receipts, aliases, room directory.
+Served: rooms, `/sync`, `/messages`, account data, push rules, E2EE keys and to-device, typing, receipts, aliases, room directory, media.
 `mix run --no-halt` listens on `PORT` (4000) behind a proxy.
 
 - **Stream order.** Every write that takes a place in the sync stream does so under one advisory lock (`Repo.locked/1`), so places commit in order. `/sync` takes `Repo.horizon/0` first and reads up to it. All such writes go one at a time, on one node.
 - `auth_metadata` is sukhi's discovery document. sukhi adds `registration_endpoint` and `account_management_uri` to it only while its `:matrix` addon is on: **step 6 must keep them** without the addon. Client registration stays in sukhi (`/oauth/register`).
 - No rate limit here (sukhi-fedi had a global one): the proxy's job.
+- **Media** is its own store: `MATRIX_S3_BUCKET` (+ `_ENDPOINT`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION`) or `MATRIX_MEDIA_DIR`; records in `matrix_media`. 8 MiB a file, no per-user quota yet, thumbnails are the file itself. Images lose Exif (JPEG, PNG; not WebP or HEIC). `mxc://` URIs made by sukhi-fedi do not resolve here.
 
 Not served yet (404 `M_UNRECOGNIZED`):
 | Part | Needs |
 |---|---|
 | devices | sukhi API to list and sign out a user's sessions |
 | profiles; name and avatar on join | sukhi API for profile data |
-| media | own store |
 | approving a cross-signing reset | API that sukhi's settings page calls (`AccountManagement.approve_reset/1`). Until then the first upload works, replacing keys does not |
 
 ## Open

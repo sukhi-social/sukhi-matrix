@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+defmodule SukhiMatrix.Media do
+  @moduledoc """
+  The one door to the files of this server: what is known of each
+  (`SukhiMatrix.Schema.Media`, in the database) and its bytes
+  (`SukhiMatrix.Media.Storage`). A file never changes once stored.
+
+  A file's ID is random: knowing it is what names the file, and it says
+  nothing of who sent it.
+  """
+
+  alias SukhiMatrix.Media.{Scrub, Storage}
+  alias SukhiMatrix.Repo
+  alias SukhiMatrix.Schema
+
+  @max_bytes 8 * 1024 * 1024
+  @unknown_type "application/octet-stream"
+
+  @doc "The largest file taken."
+  @spec max_bytes() :: pos_integer()
+  def max_bytes, do: @max_bytes
+
+  @doc """
+  Store `user_id`'s file. An image loses its Exif and other metadata first
+  (where the picture was taken, on what), whoever sent it.
+  """
+  @spec store(String.t(), binary(), String.t() | nil, String.t() | nil) ::
+          {:ok, String.t()} | {:error, term()}
+  def store(user_id, bytes, content_type, filename) do
+    type = content_type(content_type)
+    bytes = if String.starts_with?(type, "image/"), do: Scrub.scrub(bytes), else: bytes
+    media_id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+
+    # bytes first: a record always has its file
+    with :ok <- Storage.put(media_id, bytes) do
+      attrs = %{
+        media_id: media_id,
+        user_id: user_id,
+        content_type: type,
+        filename: filename(filename),
+        size: byte_size(bytes)
+      }
+
+      case Repo.insert(Schema.Media.changeset(%Schema.Media{}, attrs)) do
+        {:ok, _} -> {:ok, media_id}
+        {:error, changeset} -> {:error, changeset}
+      end
+    end
+  end
+
+  @doc "A file's record and bytes."
+  @spec fetch(String.t()) :: {:ok, %Schema.Media{}, binary()} | {:error, :not_found | term()}
+  def fetch(media_id) do
+    with true <- media_id =~ ~r/\A[A-Za-z0-9_-]{1,64}\z/,
+         %Schema.Media{} = record <- Repo.get_by(Schema.Media, media_id: media_id),
+         {:ok, bytes} <- Storage.get(media_id) do
+      {:ok, record, bytes}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :not_found}
+    end
+  end
+
+  # What the client says the file is, if it is shaped like a type at all.
+  defp content_type(value) when is_binary(value) do
+    type = value |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+
+    if byte_size(type) <= 127 and type =~ ~r"\A[a-z0-9.+_-]+/[a-z0-9.+_-]+\z",
+      do: type,
+      else: @unknown_type
+  end
+
+  defp content_type(_), do: @unknown_type
+
+  defp filename(name) when is_binary(name) do
+    if String.valid?(name) and not String.contains?(name, <<0>>) do
+      case name |> Path.basename() |> String.slice(0, 255) do
+        "" -> nil
+        name -> name
+      end
+    end
+  end
+
+  defp filename(_), do: nil
+end

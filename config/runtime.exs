@@ -49,3 +49,33 @@ config :sukhi_matrix, oidc: oidc
 if config_env() != :test do
   config :sukhi_matrix, http_port: String.to_integer(System.get_env("PORT") || "4000")
 end
+
+# Uploaded files: an S3-compatible bucket, or a directory.
+media =
+  cond do
+    bucket = System.get_env("MATRIX_S3_BUCKET") ->
+      s3 =
+        for {key, env} <- [
+              endpoint: "MATRIX_S3_ENDPOINT",
+              access_key_id: "MATRIX_S3_ACCESS_KEY_ID",
+              secret_access_key: "MATRIX_S3_SECRET_ACCESS_KEY"
+            ] do
+          {key, System.get_env(env) || raise("#{env} is required with MATRIX_S3_BUCKET")}
+        end
+
+      {:s3, [bucket: bucket, region: System.get_env("MATRIX_S3_REGION") || "us-east-1"] ++ s3}
+
+    dir = System.get_env("MATRIX_MEDIA_DIR") ->
+      {:dir, dir}
+
+    config_env() == :prod ->
+      raise "MATRIX_S3_BUCKET or MATRIX_MEDIA_DIR is required"
+
+    config_env() == :test ->
+      {:dir, Path.join(System.tmp_dir!(), "sukhi-matrix-test-media")}
+
+    true ->
+      {:dir, "_media"}
+  end
+
+config :sukhi_matrix, media: media

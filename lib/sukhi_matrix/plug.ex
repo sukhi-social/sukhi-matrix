@@ -18,11 +18,12 @@ defmodule SukhiMatrix.Plug do
   (`SukhiMatrix.Client.AccountData`), encryption keys and to-device messages
   (`SukhiMatrix.Client.Keys`), typing, receipts and the read marker
   (`SukhiMatrix.Client.Ephemeral`), room aliases and the room directory
-  (`SukhiMatrix.Client.Directory`). Each of these but `versions`,
+  (`SukhiMatrix.Client.Directory`) and files (`SukhiMatrix.Client.Media`).
+  Each of these but `versions`,
   `auth_metadata` and `login` needs a user: `SukhiMatrix.Auth` says who,
   here, before the endpoint runs, and nothing behind it asks again.
 
-  Profiles, devices and media are not served yet (docs/MIGRATION.md).
+  Profiles and devices are not served yet (docs/MIGRATION.md).
 
   Every other path gets what the spec gives for an endpoint a server does not
   implement: 404 `M_UNRECOGNIZED`; a known path with the wrong method gets
@@ -35,7 +36,7 @@ defmodule SukhiMatrix.Plug do
   import Plug.Conn
 
   alias SukhiMatrix.{Auth, Client, ServerKeys}
-  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys}
+  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media}
 
   @unrecognized JSON.encode!(%{"errcode" => "M_UNRECOGNIZED", "error" => "Unrecognized request"})
 
@@ -91,6 +92,7 @@ defmodule SukhiMatrix.Plug do
   defp route([".well-known", "matrix", "client"]), do: get(&well_known_client/2)
 
   defp route(["_matrix", "client" | rest]), do: client(rest)
+  defp route(["_matrix", "media", "v3", "upload"]), do: {:user, %{"POST" => &Media.upload/2}}
   defp route(_), do: nil
 
   defp client(["versions"]), do: get(fn _, _ -> Client.versions() end)
@@ -98,6 +100,7 @@ defmodule SukhiMatrix.Plug do
 
   defp client(["v3", "login"]), do: get(fn _, _ -> Client.login_flows() end)
   defp client(["v3" | rest]), do: user(rest)
+  defp client(["v1", "media" | rest]), do: media(rest)
   defp client(_), do: nil
 
   defp user(["account", "whoami"]), do: {:user, %{"GET" => fn _, who -> Client.whoami(who) end}}
@@ -198,6 +201,21 @@ defmodule SukhiMatrix.Plug do
 
   defp user(["rooms", room | rest]), do: room(room, rest)
   defp user(_), do: nil
+
+  # A thumbnail is the file itself (`SukhiMatrix.Client.Media`).
+  defp media(["config"]), do: {:user, %{"GET" => fn _, who -> Media.config(who) end}}
+
+  defp media([how, server, media_id | file_name])
+       when how in ["download", "thumbnail"] and length(file_name) <= 1 do
+    {:user,
+     %{
+       "GET" => fn conn, who ->
+         Media.download(conn, who, server, media_id, List.first(file_name))
+       end
+     }}
+  end
+
+  defp media(_), do: nil
 
   defp account_data(user_id, room, type) do
     {:user,
