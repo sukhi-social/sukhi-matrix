@@ -172,6 +172,51 @@ defmodule SukhiMatrix.EphemeralTest do
              receipts(sync!(@bob), room_id)
   end
 
+  # A sync that is waiting, with the answer and how long it took (ms).
+  defp waiting_sync(who, since, timeout) do
+    me = self()
+
+    task =
+      Task.async(fn ->
+        send(me, :waiting)
+        started = System.monotonic_time(:millisecond)
+        {200, body} = Client.sync(who, %{"since" => since, "timeout" => "#{timeout}"})
+        {body, System.monotonic_time(:millisecond) - started}
+      end)
+
+    assert_receive :waiting
+    Process.sleep(100)
+    task
+  end
+
+  test "someone else's receipt wakes no one: it comes when the wait runs out" do
+    room_id = room!(@alice, [@bob])
+    one = say!(@bob, room_id, "one")
+    first = sync!(@bob)
+
+    waiting = waiting_sync(@bob, first["next_batch"], 1000)
+    assert {200, _} = Ephemeral.receipt(@alice, room_id, "m.read", one, %{})
+
+    {body, took} = Task.await(waiting, 3000)
+    assert took >= 900
+    assert [%{^one => _}] = receipts(body, room_id)
+  end
+
+  test "one's own receipt wakes one's other devices at once" do
+    room_id = room!(@alice, [@bob])
+    one = say!(@bob, room_id, "one")
+    first = sync!(@alice)
+
+    waiting = waiting_sync(@alice, first["next_batch"], 5000)
+
+    assert {200, _} =
+             Ephemeral.receipt(%{@alice | device_id: "ALICETABLET"}, room_id, "m.read", one, %{})
+
+    {body, took} = Task.await(waiting, 6000)
+    assert took < 4000
+    assert [%{^one => _}] = receipts(body, room_id)
+  end
+
   test "a receipt in a thread is kept apart from the room's" do
     room_id = room!(@alice, [@bob])
     one = say!(@bob, room_id, "one")

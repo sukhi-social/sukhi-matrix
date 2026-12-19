@@ -8,10 +8,13 @@ defmodule SukhiMatrix.Client.Ephemeral do
   answers `{status, body}`, as `SukhiMatrix.Client`'s do.
 
   Every endpoint here is for the caller's own place in a room they are
-  joined to: that is checked here, once, before anything is kept. Whatever
-  is kept rings the `/sync`s of whoever will see it
-  (`SukhiMatrix.Wake`): the room's members, or the user alone for a
-  private receipt and the read marker.
+  joined to: that is checked here, once, before anything is kept.
+
+  Typing rings the room members' `/sync`s (`SukhiMatrix.Wake`). A receipt
+  and the read marker ring only their owner's, so that their other devices
+  stop showing the room as unread. Nobody else is woken to hear that someone
+  read something: they get it with whatever next answers their `/sync`, at
+  the latest when its wait runs out (at most 30 s), many receipts at once.
 
   `/sync` gives these as the joined rooms' `ephemeral` events: `m.typing`
   when who is typing changed, and `m.receipt` with the receipts that moved,
@@ -61,9 +64,9 @@ defmodule SukhiMatrix.Client.Ephemeral do
   def receipt(%Auth{} = who, room_id, type, event_id, body) do
     with :ok <- receipt_type(type),
          {:ok, thread_id} <- thread(type, body["thread_id"]),
-         {:ok, members} <- joined(who, room_id),
+         {:ok, _members} <- joined(who, room_id),
          {:ok, record} <- in_room(event_id, room_id) do
-      mark(who, room_id, members, {type, thread_id, record})
+      mark(who, room_id, {type, thread_id, record})
       {200, %{}}
     end
   end
@@ -75,9 +78,9 @@ defmodule SukhiMatrix.Client.Ephemeral do
   """
   @spec read_markers(Auth.t(), String.t(), map()) :: reply()
   def read_markers(%Auth{} = who, room_id, body) do
-    with {:ok, members} <- joined(who, room_id),
+    with {:ok, _members} <- joined(who, room_id),
          {:ok, marks} <- marks(room_id, body) do
-      Enum.each(marks, &mark(who, room_id, members, &1))
+      Enum.each(marks, &mark(who, room_id, &1))
       {200, %{}}
     end
   end
@@ -100,19 +103,18 @@ defmodule SukhiMatrix.Client.Ephemeral do
     end)
   end
 
-  defp mark(who, room_id, _members, {@fully_read, _, record}) do
+  defp mark(who, room_id, {@fully_read, _, record}) do
     :ok =
       Store.put_account_data(who.user_id, room_id, @fully_read, %{"event_id" => record.event_id})
 
     Wake.ring([who.user_id])
   end
 
-  defp mark(who, room_id, members, {type, thread_id, record}) do
+  defp mark(who, room_id, {type, thread_id, record}) do
     ts = System.system_time(:millisecond)
 
     case Receipts.put(room_id, who.user_id, type, thread_id, record.event_id, record.id, ts) do
-      :ok when type == "m.read.private" -> Wake.ring([who.user_id])
-      :ok -> Wake.ring(members)
+      :ok -> Wake.ring([who.user_id])
       :old -> :ok
     end
   end
