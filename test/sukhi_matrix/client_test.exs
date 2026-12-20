@@ -156,6 +156,40 @@ defmodule SukhiMatrix.ClientTest do
     assert {404, _} = Client.state_event(@carol, room_id, "m.room.topic", "")
   end
 
+  test "a client cannot name who let it into a restricted room" do
+    for {version, rule} <- [
+          {"10", "restricted"},
+          {"11", "restricted"},
+          {"12", "restricted"},
+          {"12", "knock_restricted"}
+        ] do
+      room_id = room!(@alice, %{"room_version" => version})
+
+      assert {200, _} =
+               Client.put_state(@alice, room_id, "m.room.join_rules", "", %{
+                 "join_rule" => rule,
+                 "allow" => [
+                   %{"type" => "m.room_membership", "room_id" => "!other:sukhi.social"}
+                 ]
+               })
+
+      assert {403, _} = Client.join(@carol, room_id)
+
+      assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+               Client.put_state(@carol, room_id, "m.room.member", @carol.user_id, %{
+                 "membership" => "join",
+                 "join_authorised_via_users_server" => @alice.user_id
+               })
+
+      assert {200, %{"joined_rooms" => joined}} = Client.joined_rooms(@carol)
+      refute room_id in joined
+
+      # an invite still lets them in
+      assert {200, _} = Client.invite(@alice, room_id, %{"user_id" => @carol.user_id})
+      assert {200, _} = Client.join(@carol, room_id)
+    end
+  end
+
   test "only users of this server can be invited, and room aliases are not served" do
     assert {403, _} = Client.create_room(@alice, %{"invite" => ["@dave:elsewhere.example"]})
 
