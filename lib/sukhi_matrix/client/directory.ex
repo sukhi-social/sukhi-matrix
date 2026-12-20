@@ -20,7 +20,7 @@ defmodule SukhiMatrix.Client.Directory do
   is joined). Only this server's directory is served until federation.
   """
 
-  alias SukhiMatrix.{Room, Store}
+  alias SukhiMatrix.{Limits, Room, Store}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Room.Events
   alias SukhiMatrix.Store.Directory, as: DirStore
@@ -56,12 +56,19 @@ defmodule SukhiMatrix.Client.Directory do
   def put_alias(%Auth{} = who, name, body) do
     with :ok <- valid_alias(name),
          {:ok, room_id} <- room_id(body["room_id"]),
-         {:ok, _version, _state} <- joined(who, room_id) do
+         {:ok, _version, _state} <- joined(who, room_id),
+         :ok <- alias_quota(room_id) do
       case DirStore.put_alias(name, room_id, who.user_id) do
         :ok -> {200, %{}}
         {:error, :taken} -> error(409, "M_UNKNOWN", "Room alias #{name} already exists")
       end
     end
+  end
+
+  defp alias_quota(room_id) do
+    if length(DirStore.aliases(room_id)) < Limits.get(:aliases_per_room),
+      do: :ok,
+      else: error(400, "M_RESOURCE_LIMIT_EXCEEDED", "The room has too many aliases")
   end
 
   @doc "`DELETE /directory/room/{roomAlias}`."

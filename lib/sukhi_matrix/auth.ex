@@ -52,6 +52,26 @@ defmodule SukhiMatrix.Auth do
     end
   end
 
+  @doc """
+  Is the caller sukhi? For what only sukhi may tell this server: HTTP Basic
+  with the client ID and secret the two share.
+  """
+  @spec sukhi?(Plug.Conn.t()) :: boolean()
+  def sukhi?(%Plug.Conn{} = conn) do
+    oidc = Application.fetch_env!(:sukhi_matrix, :oidc)
+
+    case Plug.BasicAuth.parse_basic_auth(conn) do
+      {id, secret} ->
+        Plug.Crypto.secure_compare(
+          id <> ":" <> secret,
+          oidc[:client_id] <> ":" <> oidc[:client_secret]
+        )
+
+      :error ->
+        false
+    end
+  end
+
   # Introspection does not say why a token is inactive. `soft_logout` has the
   # client refresh or sign in again without throwing away its keys.
   defp introspect(token) do

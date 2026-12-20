@@ -19,7 +19,7 @@ defmodule SukhiMatrix.Client do
   before (`SukhiMatrix.Repo.horizon/0`).
   """
 
-  alias SukhiMatrix.{Repo, Room, Store, Wake}
+  alias SukhiMatrix.{History, Limits, Repo, Room, Store, Wake}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Profile}
@@ -105,7 +105,9 @@ defmodule SukhiMatrix.Client do
 
   @spec create_room(Auth.t(), map()) :: reply()
   def create_room(%Auth{} = who, body) do
-    with {:ok, invite} <- local_users(body["invite"] || []),
+    with :ok <- room_quota(who),
+         {:ok, invite} <- local_users(body["invite"] || []),
+         :ok <- invite_count(invite),
          :ok <- string_or_nil(body["name"], "name"),
          :ok <- string_or_nil(body["topic"], "topic"),
          :ok <- string_or_nil(body["room_version"], "room_version"),
@@ -128,6 +130,9 @@ defmodule SukhiMatrix.Client do
 
         {:error, :unsupported_version} ->
           error(400, "M_UNSUPPORTED_ROOM_VERSION", "Unsupported room version")
+
+        {:error, :too_large} ->
+          error(413, "M_TOO_LARGE", "The room's name, topic or profile is too large")
 
         {:error, _} ->
           error(500, "M_UNKNOWN", "The room could not be made")
@@ -250,6 +255,7 @@ defmodule SukhiMatrix.Client do
       {:ok, event_id} -> {:ok, event_id}
       {:error, :not_found} -> error(404, "M_NOT_FOUND", "Unknown room")
       {:error, :forbidden} -> forbidden("The room's rules do not allow this event")
+      {:error, :too_large} -> error(413, "M_TOO_LARGE", "The event is too large")
       {:error, _} -> error(500, "M_UNKNOWN", "The event could not be made")
     end
   end
@@ -307,8 +313,10 @@ defmodule SukhiMatrix.Client do
           "f" -> Store.events_after([room_id], from, limit)
         end
 
+      seen = History.visible(chunk, room_id, who.user_id)
+
       body = %{
-        "chunk" => Enum.map(chunk, &client_event(&1, who)),
+        "chunk" => Enum.map(seen, &client_event(&1, who)),
         "start" => from || start_of(chunk)
       }
 
@@ -408,7 +416,8 @@ defmodule SukhiMatrix.Client do
     timelines =
       for {room_id, "join", _} <- memberships do
         events = room_id |> Store.events_before(next, @sync_timeline + 1) |> Enum.reverse()
-        {room_id, trim(events)}
+        {limited, timeline} = trim(events)
+        {room_id, {limited, History.visible(timeline, room_id, who.user_id)}}
       end
 
     {global, room_data} = AccountData.for_sync(who, nil, next)
@@ -434,7 +443,13 @@ defmodule SukhiMatrix.Client do
     memberships = Store.memberships(who.user_id)
     joined_ids = for {room_id, "join", _} <- memberships, do: room_id
     {events, next} = batch(Store.events_after(joined_ids, since, @sync_batch + 1), horizon)
-    by_room = Enum.group_by(events, & &1.room_id)
+
+    by_room =
+      for {room_id, events} <- Enum.group_by(events, & &1.room_id),
+          seen = History.visible(events, room_id, who.user_id),
+          seen != [],
+          into: %{},
+          do: {room_id, seen}
 
     {global, room_data} = AccountData.for_sync(who, since, next)
 
@@ -633,6 +648,18 @@ defmodule SukhiMatrix.Client do
     pdu
     |> Map.take(~w(event_id type sender content state_key origin_server_ts room_id redacts))
     |> Map.put("unsigned", Map.get(pdu, "unsigned", %{}))
+  end
+
+  defp room_quota(%Auth{user_id: user_id}) do
+    if Store.rooms_made(user_id) < Limits.get(:rooms_per_user),
+      do: :ok,
+      else: error(400, "M_RESOURCE_LIMIT_EXCEEDED", "You have made too many rooms")
+  end
+
+  defp invite_count(ids) do
+    if length(ids) <= Limits.get(:invites_per_room),
+      do: :ok,
+      else: error(400, "M_INVALID_PARAM", "Too many invites at once")
   end
 
   defp local_users(ids) when is_list(ids) do

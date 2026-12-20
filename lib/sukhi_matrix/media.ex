@@ -13,6 +13,7 @@ defmodule SukhiMatrix.Media do
   import Ecto.Query, only: [from: 2]
 
   alias SukhiMatrix.Auth.Issuer
+  alias SukhiMatrix.Limits
   alias SukhiMatrix.Media.{Scrub, Storage}
   alias SukhiMatrix.Repo
   alias SukhiMatrix.Schema
@@ -32,11 +33,13 @@ defmodule SukhiMatrix.Media do
           {:ok, String.t()} | {:error, term()}
   def store(user_id, bytes, content_type, filename, source_url \\ nil) do
     type = content_type(content_type)
-    bytes = if String.starts_with?(type, "image/"), do: Scrub.scrub(bytes), else: bytes
+    # by what the bytes are, not by what the client calls them
+    bytes = Scrub.scrub(bytes)
     media_id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
     # bytes first: a record always has its file
-    with :ok <- Storage.put(media_id, bytes) do
+    with :ok <- room_for(user_id, byte_size(bytes)),
+         :ok <- Storage.put(media_id, bytes) do
       attrs = %{
         media_id: media_id,
         user_id: user_id,
@@ -51,6 +54,16 @@ defmodule SukhiMatrix.Media do
         {:error, changeset} -> {:error, changeset}
       end
     end
+  end
+
+  # Uploads at once may each pass, and go over by that much.
+  defp room_for(user_id, size) do
+    used =
+      Repo.aggregate(from(m in Schema.Media, where: m.user_id == ^user_id), :sum, :size) || 0
+
+    if Decimal.to_integer(Decimal.new(used)) + size <= Limits.get(:media_bytes_per_user),
+      do: :ok,
+      else: {:error, :quota}
   end
 
   @doc """

@@ -65,7 +65,8 @@ defmodule SukhiMatrix.Client.Ephemeral do
     with :ok <- receipt_type(type),
          {:ok, thread_id} <- thread(type, body["thread_id"]),
          {:ok, _members} <- joined(who, room_id),
-         {:ok, record} <- in_room(event_id, room_id) do
+         {:ok, record} <- in_room(event_id, room_id),
+         :ok <- thread_root(thread_id, room_id) do
       mark(who, room_id, {type, thread_id, record})
       {200, %{}}
     end
@@ -134,6 +135,14 @@ defmodule SukhiMatrix.Client.Ephemeral do
 
   defp thread(_type, _),
     do: error(400, "M_INVALID_PARAM", "thread_id must be main or an event ID")
+
+  # A thread is one of the room's events, so a user's receipts are no more
+  # than the room has events.
+  defp thread_root("$" <> _ = root, room_id) do
+    with {:ok, _} <- in_room(root, room_id), do: :ok
+  end
+
+  defp thread_root(_, _), do: :ok
 
   defp in_room(event_id, room_id) do
     case Store.event(event_id) do
