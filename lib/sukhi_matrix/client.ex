@@ -182,7 +182,16 @@ defmodule SukhiMatrix.Client do
     with {:ok, event_id} <- submit(room_id, fields), do: {200, %{"event_id" => event_id}}
   end
 
+  # `join_authorised_via_users_server` is the server's to write: it says this
+  # server has checked the room's `allow` conditions, and the event is signed
+  # with our key. From a client it would let anyone into a restricted room.
+  # We check no `allow` conditions yet, so nothing writes it.
   @spec put_state(Auth.t(), String.t(), String.t(), String.t(), map()) :: reply()
+  def put_state(%Auth{}, _room_id, "m.room.member", _state_key, %{
+        "join_authorised_via_users_server" => _
+      }),
+      do: forbidden("join_authorised_via_users_server is not a client's to set")
+
   def put_state(%Auth{} = who, room_id, type, state_key, content) do
     fields = %{
       "type" => type,
