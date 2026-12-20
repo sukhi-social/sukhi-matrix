@@ -647,22 +647,18 @@ defmodule SukhiMatrix.Client.Keys do
               {:error, _} -> raise "to-device messages not kept"
             end
 
-            for {user_id, device_id} <-
-                  Enum.uniq_by(rows, &{&1.user_id, &1.device_id})
-                  |> Enum.map(&{&1.user_id, &1.device_id}),
-                do:
-                  :ok =
-                    KeyStore.trim_to_device(
-                      who.user_id,
-                      user_id,
-                      device_id,
-                      Limits.get(:to_device_per_pair)
-                    )
+            trim_queues(who.user_id, rows)
 
             Wake.ring(rows |> Enum.map(& &1.user_id) |> Enum.uniq())
             {200, %{}}
         end
       end
+    end
+  end
+
+  defp trim_queues(sender, rows) do
+    for {user_id, device_id} <- rows |> Enum.map(&{&1.user_id, &1.device_id}) |> Enum.uniq() do
+      :ok = KeyStore.trim_to_device(sender, user_id, device_id, Limits.get(:to_device_per_pair))
     end
   end
 
