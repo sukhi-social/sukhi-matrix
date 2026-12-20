@@ -226,6 +226,16 @@ defmodule SukhiMatrix.Store.Keys do
     )
   end
 
+  @doc "The algorithms the device has a fallback key for."
+  @spec fallback_algorithms(String.t(), String.t()) :: [String.t()]
+  def fallback_algorithms(user_id, device_id) do
+    Repo.all(
+      from f in FallbackKey,
+        where: f.user_id == ^user_id and f.device_id == ^device_id,
+        select: f.algorithm
+    )
+  end
+
   @doc "Keep `key` as the device's fallback key for `algorithm`, in place of the one before."
   @spec put_fallback_key(String.t(), String.t(), String.t(), String.t(), term()) :: :ok
   def put_fallback_key(user_id, device_id, algorithm, key_id, key) do
@@ -348,6 +358,20 @@ defmodule SukhiMatrix.Store.Keys do
       {:ok, _} -> :ok
       {:error, step, what} -> {:error, {step, what}}
     end
+  end
+
+  @doc "Of `sender`'s messages waiting for a device, keep the newest `keep`."
+  @spec trim_to_device(String.t(), String.t(), String.t(), pos_integer()) :: :ok
+  def trim_to_device(sender, user_id, device_id, keep) do
+    older =
+      from m in ToDevice,
+        where: m.sender == ^sender and m.user_id == ^user_id and m.device_id == ^device_id,
+        order_by: [desc: m.id],
+        offset: ^keep,
+        select: m.id
+
+    Repo.delete_all(from m in ToDevice, where: m.id in subquery(older))
+    :ok
   end
 
   @doc "The messages waiting for a device, oldest first."

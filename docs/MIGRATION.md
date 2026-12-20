@@ -37,7 +37,7 @@ Served: rooms, `/sync`, `/messages`, account data, push rules, E2EE keys and to-
 - **Receipts are quiet.** They wake only their owner's devices; others get them with their next `/sync` answer, at most 30 s later. Typing still wakes the room.
 - `auth_metadata` is sukhi's discovery document. sukhi adds `registration_endpoint` and `account_management_uri` to it only while its `:matrix` addon is on: **step 6 must keep them** without the addon. Client registration stays in sukhi (`/oauth/register`).
 - No rate limit here (sukhi-fedi had a global one): the proxy's job.
-- **Media** is its own store: `MATRIX_S3_BUCKET` (+ `_ENDPOINT`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION`) or `MATRIX_MEDIA_DIR`; records in `matrix_media`. 8 MiB a file, no per-user quota yet, thumbnails are the file itself. Images lose Exif (JPEG, PNG; not WebP or HEIC). `mxc://` URIs made by sukhi-fedi do not resolve here.
+- **Media** is its own store: `MATRIX_S3_BUCKET` (+ `_ENDPOINT`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION`) or `MATRIX_MEDIA_DIR`; records in `matrix_media`. 8 MiB a file, 1 GiB a user (`SukhiMatrix.Limits`), thumbnails are the file itself. Images lose Exif and the like (JPEG, PNG, WebP; not HEIC, AVIF, TIFF or GIF). `mxc://` URIs made by sukhi-fedi do not resolve here.
 
 Not served yet (404 `M_UNRECOGNIZED`):
 | Part | Needs |

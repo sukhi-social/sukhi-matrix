@@ -25,6 +25,11 @@ defmodule SukhiMatrix.Plug do
 
   Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
 
+  And one for sukhi itself, which proves it is sukhi with the same client ID
+  and secret this server shows it (`SukhiMatrix.Auth.sukhi?/1`):
+  `DELETE /_sukhi/v1/users/{localpart}/devices/{deviceId}`, a device was
+  signed out.
+
   Every other path gets what the spec gives for an endpoint a server does not
   implement: 404 `M_UNRECOGNIZED`; a known path with the wrong method gets
   405 `M_UNRECOGNIZED` (Client-Server API, "Common error codes"). A client
@@ -76,6 +81,12 @@ defmodule SukhiMatrix.Plug do
     end
   end
 
+  defp serve(conn, :sukhi, endpoint) do
+    if Auth.sukhi?(conn),
+      do: answer(conn, endpoint.(conn, nil)),
+      else: reply(conn, {401, %{"errcode" => "M_UNKNOWN_TOKEN", "error" => "Not sukhi"}})
+  end
+
   # An endpoint answers `{status, body}`; one that reads the body hands back
   # the connection it read from; one that sends a file has sent it.
   defp answer(_conn, %Plug.Conn{} = sent), do: sent
@@ -93,6 +104,10 @@ defmodule SukhiMatrix.Plug do
 
   defp route(["_matrix", "client" | rest]), do: client(rest)
   defp route(["_matrix", "media", "v3", "upload"]), do: {:user, %{"POST" => &Media.upload/2}}
+
+  defp route(["_sukhi", "v1", "users", localpart, "devices", device_id]),
+    do: {:sukhi, %{"DELETE" => fn _, _ -> device_gone(localpart, device_id) end}}
+
   defp route(_), do: nil
 
   defp client(["versions"]), do: get(fn _, _ -> Client.versions() end)
@@ -299,6 +314,18 @@ defmodule SukhiMatrix.Plug do
   defp body(_conn), do: %{}
 
   defp query(conn), do: fetch_query_params(conn).query_params
+
+  # A device this server never saw is gone already.
+  defp device_gone(localpart, device_id) do
+    case SukhiMatrix.user_id(localpart) do
+      nil ->
+        {404, %{"errcode" => "M_NOT_FOUND", "error" => "No such user here"}}
+
+      user_id ->
+        :ok = Keys.device_gone(user_id, device_id)
+        {200, %{}}
+    end
+  end
 
   defp keys(_conn, _), do: {200, ServerKeys.document()}
 

@@ -168,6 +168,32 @@ defmodule SukhiMatrix.Store do
   end
 
   @doc """
+  What decides who reads what in the room: its history visibility and
+  `user_id`'s membership, every change of either, oldest first.
+  """
+  @spec history_changes(String.t(), String.t()) :: [%Event{}]
+  def history_changes(room_id, user_id) do
+    Repo.all(
+      from e in Event,
+        where:
+          e.room_id == ^room_id and
+            ((e.event_type == "m.room.history_visibility" and e.state_key == "") or
+               (e.event_type == "m.room.member" and e.state_key == ^user_id)),
+        order_by: [asc: e.id]
+    )
+  end
+
+  @doc "How many rooms `user_id` has made."
+  @spec rooms_made(String.t()) :: non_neg_integer()
+  def rooms_made(user_id),
+    do: Repo.aggregate(from(r in Room, where: r.creator == ^user_id), :count)
+
+  @doc "How many kinds of account data `user_id` keeps, all rooms together."
+  @spec account_data_count(String.t()) :: non_neg_integer()
+  def account_data_count(user_id),
+    do: Repo.aggregate(from(a in AccountData, where: a.user_id == ^user_id), :count)
+
+  @doc """
   Every room `user_id` has a membership in now, with it (`"join"`,
   `"invite"`, `"leave"`, `"ban"`, `"knock"`) and the event that set it.
   """

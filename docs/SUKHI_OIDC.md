@@ -24,6 +24,17 @@ sukhi-matrix does not use them.
 Later (client API): sukhi-matrix lists and signs out a user's devices, which
 are sukhi tokens, so sukhi needs an API for that.
 
+## What sukhi tells sukhi-matrix
+
+When a Matrix device is signed out (its tokens revoked), sukhi calls, after
+revoking:
+
+    DELETE /_sukhi/v1/users/{username}/devices/{device_id}
+
+with HTTP Basic, the same client ID and secret. sukhi-matrix then drops the
+device's keys and waiting messages, and others stop encrypting to it.
+Calling it twice is fine. **sukhi does not call it yet.**
+
 ## sukhi-matrix settings
 
 `SUKHI_ISSUER` (sukhi's `https://<domain>/`), `SUKHI_CLIENT_ID`, `SUKHI_CLIENT_SECRET`.

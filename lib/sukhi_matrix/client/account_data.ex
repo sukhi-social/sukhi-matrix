@@ -16,7 +16,7 @@ defmodule SukhiMatrix.Client.AccountData do
   them here.
   """
 
-  alias SukhiMatrix.{PushRules, Store, Wake}
+  alias SukhiMatrix.{Limits, PushRules, Store, Wake}
   alias SukhiMatrix.Auth
 
   @type reply :: {pos_integer(), map()}
@@ -151,9 +151,29 @@ defmodule SukhiMatrix.Client.AccountData do
   # ── shared ──────────────────────────────────────────────────────────────
 
   defp keep(who, room_id, type, content) do
-    :ok = Store.put_account_data(who.user_id, room_id, type, content)
-    Wake.ring([who.user_id])
-    {200, %{}}
+    with :ok <- size(type, content),
+         :ok <- quota(who, room_id, type) do
+      :ok = Store.put_account_data(who.user_id, room_id, type, content)
+      Wake.ring([who.user_id])
+      {200, %{}}
+    end
+  end
+
+  # The push rules are one record that grows rule by rule.
+  defp size(@push_rules, content) do
+    if Limits.fits?(content, :push_rules_bytes),
+      do: :ok,
+      else: error(413, "M_TOO_LARGE", "Your push rules are too large")
+  end
+
+  defp size(_type, _content), do: :ok
+
+  # What is kept already may always be changed.
+  defp quota(who, room_id, type) do
+    if Store.account_data(who.user_id, room_id, type) != nil or
+         Store.account_data_count(who.user_id) < Limits.get(:account_data_per_user),
+       do: :ok,
+       else: error(400, "M_RESOURCE_LIMIT_EXCEEDED", "Too much account data")
   end
 
   defp own(%Auth{user_id: user_id}, user_id), do: :ok

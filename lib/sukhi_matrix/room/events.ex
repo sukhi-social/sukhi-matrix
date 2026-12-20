@@ -13,7 +13,7 @@ defmodule SukhiMatrix.Room.Events do
   """
 
   alias Polyjuice.Util.RoomVersion
-  alias SukhiMatrix.{Pdu, Rules}
+  alias SukhiMatrix.{Limits, Pdu, Rules}
 
   @typedoc """
   Gives the server name and the key its events are signed with. A function,
@@ -42,7 +42,7 @@ defmodule SukhiMatrix.Room.Events do
   from 12 it is the create event's own.
   """
   @spec create(String.t(), String.t(), map(), signer(), integer(), String.t()) ::
-          {:ok, String.t(), Pdu.event()} | {:error, :forbidden | :unsealable}
+          {:ok, String.t(), Pdu.event()} | {:error, :forbidden | :unsealable | :too_large}
   def create(version, creator, content, signer, now, localpart) do
     {server, _key} = signer.()
 
@@ -64,6 +64,7 @@ defmodule SukhiMatrix.Room.Events do
       |> with_room_id(version, "!" <> localpart <> ":" <> server)
 
     with {:ok, pdu} <- seal(version, fields, signer),
+         :ok <- size(pdu),
          :allowed <- check(pdu, %{}) do
       {:ok, Pdu.room_id(version, pdu), pdu}
     end
@@ -78,7 +79,7 @@ defmodule SukhiMatrix.Room.Events do
   against `state`.
   """
   @spec next(String.t(), String.t(), state(), Pdu.event(), map(), signer(), integer()) ::
-          {:ok, Pdu.event()} | {:error, :forbidden | :unsealable}
+          {:ok, Pdu.event()} | {:error, :forbidden | :unsealable | :too_large}
   def next(version, room_id, state, latest, fields, signer, now) do
     fields =
       fields
@@ -93,6 +94,7 @@ defmodule SukhiMatrix.Room.Events do
     fields = Map.put(fields, "auth_events", auth_events(version, fields, state))
 
     with {:ok, pdu} <- seal(version, fields, signer),
+         :ok <- size(pdu),
          :allowed <- check(pdu, state) do
       {:ok, pdu}
     end
@@ -194,6 +196,15 @@ defmodule SukhiMatrix.Room.Events do
       {:ok, pdu} -> {:ok, pdu}
       :error -> {:error, :unsealable}
     end
+  end
+
+  defp size(pdu) do
+    long? = fn field -> byte_size(pdu[field] || "") > Limits.get(:field_bytes) end
+    {:ok, json} = Polyjuice.Util.JSON.canonical_json(Pdu.wire(pdu))
+
+    if byte_size(json) > Limits.get(:event_bytes) or long?.("type") or long?.("state_key"),
+      do: {:error, :too_large},
+      else: :ok
   end
 
   defp check(pdu, state) do

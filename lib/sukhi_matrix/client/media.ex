@@ -53,6 +53,9 @@ defmodule SukhiMatrix.Client.Media do
       {:ok, media_id} ->
         {200, %{"content_uri" => "mxc://" <> SukhiMatrix.server_name() <> "/" <> media_id}}
 
+      {:error, :quota} ->
+        error(400, "M_RESOURCE_LIMIT_EXCEEDED", "You have no room for more files")
+
       {:error, _} ->
         error(500, "M_UNKNOWN", "The file could not be stored")
     end

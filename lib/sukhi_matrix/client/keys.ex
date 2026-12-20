@@ -35,8 +35,8 @@ defmodule SukhiMatrix.Client.Keys do
   key takes the old self-signing and user-signing keys with it, since the
   old master signed them; the client sends new ones with it.
 
-  A device signed out (`SukhiMatrix.Client.Devices`) is forgotten
-  here by `device_gone/2`.
+  A device signed out in sukhi is forgotten here by `device_gone/2`, when
+  sukhi says so (docs/SUKHI_OIDC.md).
 
   `/sync` gets its part from `for_sync/2`: the to-device messages, whose
   devices changed, and how many one-time keys the device has left.
@@ -45,7 +45,7 @@ defmodule SukhiMatrix.Client.Keys do
   server's users are listed under `failures`.
   """
 
-  alias SukhiMatrix.{AccountManagement, Keys, Store, Wake}
+  alias SukhiMatrix.{AccountManagement, Keys, Limits, Store, Wake}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Store.Keys, as: KeyStore
   alias SukhiMatrix.Store.Devices, as: DeviceStore
@@ -64,7 +64,8 @@ defmodule SukhiMatrix.Client.Keys do
   def upload(%Auth{} = who, body) do
     with {:ok, device_keys} <- device_keys(who, body["device_keys"]),
          {:ok, one_time} <- one_time_keys(who, body["one_time_keys"]),
-         {:ok, fallback} <- fallback_keys(body["fallback_keys"]) do
+         {:ok, fallback} <- fallback_keys(body["fallback_keys"]),
+         :ok <- key_quota(who, one_time, fallback) do
       changed? = keep_device_keys(who, device_keys)
 
       case KeyStore.add_one_time_keys(who.user_id, who.device_id, one_time) do
@@ -80,12 +81,28 @@ defmodule SukhiMatrix.Client.Keys do
     end
   end
 
+  defp key_quota(who, one_time, fallback) do
+    have = KeyStore.one_time_key_counts(who.user_id, who.device_id) |> Map.values() |> Enum.sum()
+
+    algorithms =
+      KeyStore.fallback_algorithms(who.user_id, who.device_id) ++
+        Enum.map(fallback, &elem(&1, 0))
+
+    if have + length(one_time) <= Limits.get(:one_time_keys_per_device) and
+         length(Enum.uniq(algorithms)) <= Limits.get(:fallback_algorithms_per_device),
+       do: :ok,
+       else: error(400, "M_RESOURCE_LIMIT_EXCEEDED", "This device has too many keys")
+  end
+
   defp device_keys(_who, nil), do: {:ok, nil}
 
   defp device_keys(who, keys) do
-    case Keys.device_keys(keys, who.user_id, who.device_id) do
-      :ok -> {:ok, keys}
+    with :ok <- Keys.device_keys(keys, who.user_id, who.device_id),
+         true <- Limits.fits?(keys, :key_bytes) do
+      {:ok, keys}
+    else
       {:error, message} -> error(400, "M_INVALID_PARAM", message)
+      false -> error(413, "M_TOO_LARGE", "device_keys is too large")
     end
   end
 
@@ -369,6 +386,7 @@ defmodule SukhiMatrix.Client.Keys do
   @spec device_gone(String.t(), String.t()) :: :ok
   def device_gone(user_id, device_id) do
     :ok = KeyStore.forget_device(user_id, device_id)
+    :ok = DeviceStore.forget(user_id, device_id)
     Wake.ring(sharing(user_id))
     :ok
   end
@@ -415,9 +433,12 @@ defmodule SukhiMatrix.Client.Keys do
 
   defp check_cross_signing(given, user_id) do
     Enum.reduce_while(given, {:ok, []}, fn {usage, key}, {:ok, acc} ->
-      case Keys.cross_signing_key(key, user_id, usage) do
-        {:ok, pub} -> {:cont, {:ok, acc ++ [{usage, {key, pub}}]}}
+      with {:ok, pub} <- Keys.cross_signing_key(key, user_id, usage),
+           true <- Limits.fits?(key, :key_bytes) do
+        {:cont, {:ok, acc ++ [{usage, {key, pub}}]}}
+      else
         {:error, message} -> {:halt, error(400, "M_INVALID_PARAM", message)}
+        false -> {:halt, error(413, "M_TOO_LARGE", "#{usage}_key is too large")}
       end
     end)
   end
@@ -614,6 +635,9 @@ defmodule SukhiMatrix.Client.Keys do
               do: %{user_id: user_id, device_id: target, event_type: type, content: content}
 
         cond do
+          not Enum.all?(rows, &Limits.fits?(&1.content, :to_device_bytes)) ->
+            error(413, "M_TOO_LARGE", "A message is too large")
+
           length(rows) > @max_to_device ->
             error(400, "M_LIMIT_EXCEEDED", "At most #{@max_to_device} messages at once")
 
@@ -623,10 +647,18 @@ defmodule SukhiMatrix.Client.Keys do
               {:error, _} -> raise "to-device messages not kept"
             end
 
+            trim_queues(who.user_id, rows)
+
             Wake.ring(rows |> Enum.map(& &1.user_id) |> Enum.uniq())
             {200, %{}}
         end
       end
+    end
+  end
+
+  defp trim_queues(sender, rows) do
+    for {user_id, device_id} <- rows |> Enum.map(&{&1.user_id, &1.device_id}) |> Enum.uniq() do
+      :ok = KeyStore.trim_to_device(sender, user_id, device_id, Limits.get(:to_device_per_pair))
     end
   end
 

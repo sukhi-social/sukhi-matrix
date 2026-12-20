@@ -8,20 +8,24 @@ defmodule SukhiMatrix.Media.Scrub do
 
   What we drop:
 
-    * **JPEG** — the `APP1` segment (Exif and XMP). `APP0` (JFIF) and
-      `APP2` (ICC colour profile) are kept, so the image still renders
-      with the right colours.
+    * **JPEG** — `APP1` (Exif and XMP), `APP13` (IPTC) and comments. `APP0`
+      (JFIF) and `APP2` (ICC colour profile) are kept, so the image still
+      renders with the right colours.
     * **PNG** — the `eXIf` chunk plus the textual chunks (`tEXt`,
-      `zTXt`, `iTXt`), which can carry location, comments or software
-      tags. Every critical/colour chunk is left untouched.
+      `zTXt`, `iTXt`).
+    * **WebP** — the `EXIF` and `XMP ` chunks.
 
-  Anything we don't recognise (WebP, GIF, …) passes through unchanged —
-  scrubbing never corrupts, it only removes the segments it understands.
-  WebP can hold an Exif chunk too; that's a known gap, not yet walked.
+  In each, whatever follows the end of the image goes too (a second picture
+  or a video, with metadata of its own), and so does a part cut short.
+
+  Anything we don't recognise passes through unchanged. HEIC, AVIF, TIFF and
+  GIF are not walked: that's a known gap.
   """
 
   @spec scrub(binary()) :: binary()
-  def scrub(<<0xFF, 0xD8, rest::binary>>) do
+  # three bytes, so that random (encrypted) files are not taken for a JPEG
+  def scrub(<<0xFF, 0xD8, 0xFF, _::binary>> = bytes) do
+    <<0xFF, 0xD8, rest::binary>> = bytes
     IO.iodata_to_binary([<<0xFF, 0xD8>> | jpeg(rest)])
   end
 
@@ -29,35 +33,79 @@ defmodule SukhiMatrix.Media.Scrub do
     IO.iodata_to_binary([<<0x89, "PNG\r\n", 0x1A, 0x0A>> | png(rest)])
   end
 
+  def scrub(<<"RIFF", size::little-32, "WEBP", rest::binary>>) do
+    body = binary_part(rest, 0, max(min(size - 4, byte_size(rest)), 0))
+    chunks = IO.iodata_to_binary(webp(body))
+    <<"RIFF", byte_size(chunks) + 4::little-32, "WEBP", chunks::binary>>
+  end
+
   def scrub(bytes) when is_binary(bytes), do: bytes
 
   # ── JPEG ───────────────────────────────────────────────────────────────
-  # Walk marker segments. At Start-Of-Scan (0xDA) the entropy-coded image
-  # data begins with no length of its own, so copy it and the rest verbatim.
-  defp jpeg(<<0xFF, 0xDA, _::binary>> = rest), do: [rest]
+  # APP1, APP13, COM
+  @jpeg_strip [0xE1, 0xED, 0xFE]
 
-  # APP1 (0xE1) = Exif / XMP → drop. Everything else with a length → keep.
-  # `len` counts itself (2 bytes) plus the payload; `body` already starts
-  # past `len`, so the payload is `len - 2` bytes.
-  defp jpeg(<<0xFF, marker, len::16, body::binary>>) when len >= 2 do
+  # a fill byte before a marker
+  defp jpeg(<<0xFF, 0xFF, rest::binary>>), do: jpeg(<<0xFF, rest::binary>>)
+  # the end of the image: nothing after it is kept
+  defp jpeg(<<0xFF, 0xD9, _::binary>>), do: [<<0xFF, 0xD9>>]
+
+  # markers with no length
+  defp jpeg(<<0xFF, marker, rest::binary>>) when marker in 0xD0..0xD7 or marker == 0x01,
+    do: [<<0xFF, marker>> | jpeg(rest)]
+
+  # `len` counts itself (2 bytes) plus the payload
+  defp jpeg(<<0xFF, marker, len::16, body::binary>>) when marker != 0 and len >= 2 do
     payload = len - 2
 
     case body do
       <<seg::binary-size(^payload), next::binary>> ->
-        if marker == 0xE1 do
-          jpeg(next)
-        else
-          [<<0xFF, marker, len::16, seg::binary>> | jpeg(next)]
+        cond do
+          marker in @jpeg_strip ->
+            jpeg(next)
+
+          # Start-Of-Scan: the coded image follows, with no length of its own
+          marker == 0xDA ->
+            {scan, rest} = scan(next, 0)
+            [<<0xFF, marker, len::16, seg::binary>>, scan | jpeg(rest)]
+
+          true ->
+            [<<0xFF, marker, len::16, seg::binary>> | jpeg(next)]
         end
 
       _ ->
-        [<<0xFF, marker, len::16, body::binary>>]
+        []
     end
   end
 
-  # A lone 0xFF (fill byte before a marker): copy it and carry on.
-  defp jpeg(<<0xFF, rest::binary>>), do: [<<0xFF>> | jpeg(rest)]
-  defp jpeg(rest), do: [rest]
+  # bytes that belong to no segment: on to the next that may start one
+  defp jpeg(<<_, rest::binary>>) do
+    case :binary.match(rest, <<0xFF>>) do
+      {at, _} -> jpeg(binary_part(rest, at, byte_size(rest) - at))
+      :nomatch -> []
+    end
+  end
+
+  defp jpeg(<<>>), do: []
+
+  # Split the coded data from the next marker. Within it 0xFF is followed by
+  # 0x00 (a byte of data) or a restart marker.
+  defp scan(data, from) do
+    case :binary.match(data, <<0xFF>>, scope: {from, byte_size(data) - from}) do
+      {at, _} ->
+        case data do
+          <<_::binary-size(^at), 0xFF, next, _::binary>>
+          when next == 0 or next in 0xD0..0xD7 ->
+            scan(data, at + 2)
+
+          <<head::binary-size(^at), rest::binary>> ->
+            {head, rest}
+        end
+
+      :nomatch ->
+        {data, <<>>}
+    end
+  end
 
   # ── PNG ────────────────────────────────────────────────────────────────
   @png_strip ~w(eXIf tEXt zTXt iTXt)
@@ -65,16 +113,46 @@ defmodule SukhiMatrix.Media.Scrub do
   defp png(<<len::32, type::binary-size(4), body::binary>>) do
     case body do
       <<data::binary-size(^len), crc::binary-size(4), next::binary>> ->
-        if type in @png_strip do
-          png(next)
-        else
-          [<<len::32, type::binary, data::binary, crc::binary>> | png(next)]
+        chunk = <<len::32, type::binary, data::binary, crc::binary>>
+
+        cond do
+          type == "IEND" -> [chunk]
+          type in @png_strip -> png(next)
+          true -> [chunk | png(next)]
         end
 
       _ ->
-        [<<len::32, type::binary, body::binary>>]
+        []
     end
   end
 
-  defp png(rest), do: [rest]
+  defp png(_), do: []
+
+  # ── WebP ───────────────────────────────────────────────────────────────
+  # A chunk of odd length is padded to an even one. `VP8X` says in its first
+  # byte that there is Exif (0x08) or XMP (0x04).
+  defp webp(<<type::binary-size(4), len::little-32, body::binary>>) do
+    padded = len + rem(len, 2)
+
+    case body do
+      <<data::binary-size(^padded), next::binary>> ->
+        cond do
+          type in ["EXIF", "XMP "] ->
+            webp(next)
+
+          type == "VP8X" and len > 0 ->
+            <<flags, rest::binary>> = data
+            flags = Bitwise.band(flags, Bitwise.bnot(0x0C))
+            [<<type::binary, len::little-32, flags, rest::binary>> | webp(next)]
+
+          true ->
+            [<<type::binary, len::little-32, data::binary>> | webp(next)]
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp webp(_), do: []
 end
