@@ -198,6 +198,21 @@ defmodule SukhiMatrix.Client do
       do: forbidden("join_authorised_via_users_server is not a client's to set")
 
   def put_state(%Auth{} = who, room_id, type, state_key, content) do
+    with :ok <- state_allowed(room_id, type, state_key, content),
+         do: set_state(who, room_id, type, state_key, content)
+  end
+
+  # What the API asks of a state event, beyond the room's rules.
+  defp state_allowed(_room_id, "m.room.member", target, %{"membership" => "invite"}) do
+    with {:ok, _} <- local_users([target]), do: :ok
+  end
+
+  defp state_allowed(room_id, "m.room.canonical_alias", "", content),
+    do: Directory.check_canonical(room_id, content)
+
+  defp state_allowed(_room_id, _type, _state_key, _content), do: :ok
+
+  defp set_state(who, room_id, type, state_key, content) do
     fields = %{
       "type" => type,
       "sender" => who.user_id,

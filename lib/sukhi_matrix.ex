@@ -41,6 +41,11 @@ defmodule SukhiMatrix do
 
   @doc "Whether `user_id` names a user of this server."
   @spec local_user?(String.t()) :: boolean()
-  def local_user?("@" <> rest), do: String.ends_with?(rest, ":" <> server_name())
+  # the whole ID, not its end: `@x:elsewhere:sukhi.social` is nobody here
+  def local_user?("@" <> rest = id) do
+    [localpart | _] = String.split(rest, ":", parts: 2)
+    user_id(localpart) == id
+  end
+
   def local_user?(_), do: false
 end
