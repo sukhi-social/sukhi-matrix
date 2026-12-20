@@ -29,6 +29,68 @@ defmodule SukhiMatrix.DirectoryTest do
 
   # ── aliases ─────────────────────────────────────────────────────────────
 
+  test "a room's canonical alias has to name that room" do
+    theirs = room!(@bob, %{"room_alias_name" => "official"})
+    room_id = room!(@alice, %{})
+
+    set = fn content ->
+      Client.put_state(@alice, room_id, "m.room.canonical_alias", "", content)
+    end
+
+    official = "#official:sukhi.social"
+
+    for content <- [
+          %{"alias" => official},
+          %{"alt_aliases" => [official]},
+          %{"alias" => "#nobody:sukhi.social"}
+        ] do
+      assert {400, %{"errcode" => "M_BAD_ALIAS"}} = set.(content)
+    end
+
+    for content <- [%{"alias" => 1}, %{"alias" => "tea"}, %{"alt_aliases" => official}] do
+      assert {400, %{"errcode" => "M_INVALID_PARAM"}} = set.(content)
+    end
+
+    {200, _} = Directory.put_alias(@alice, "#mine:sukhi.social", %{"room_id" => room_id})
+    assert {200, _} = set.(%{"alias" => "#mine:sukhi.social"})
+    assert {200, _} = Client.join(@bob, theirs)
+  end
+
+  test "the directory drops a canonical alias that has moved to another room" do
+    room_id = room!(@alice, %{"room_alias_name" => "tea", "visibility" => "public"})
+    {200, _} = Directory.delete_alias(@alice, "#tea:sukhi.social")
+    other = room!(@bob, %{"room_alias_name" => "tea", "visibility" => "public"})
+
+    {200, %{"chunk" => chunk}} = Directory.public_rooms(@carol, %{})
+    aliases = Map.new(chunk, &{&1["room_id"], &1["canonical_alias"]})
+    assert aliases == %{room_id => nil, other => "#tea:sukhi.social"}
+
+    # what it had already does not stop a change
+    assert {200, _} =
+             Client.put_state(@alice, room_id, "m.room.canonical_alias", "", %{
+               "alias" => "#tea:sukhi.social",
+               "alt_aliases" => []
+             })
+  end
+
+  test "only a user of this server can be invited by a state event" do
+    room_id = room!(@alice, %{})
+
+    for target <- ["@x:evil.example", "@x:evil.example:sukhi.social", "@:sukhi.social"] do
+      assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+               Client.put_state(@alice, room_id, "m.room.member", target, %{
+                 "membership" => "invite"
+               })
+
+      assert {403, _} = Client.invite(@alice, room_id, %{"user_id" => target})
+    end
+
+    assert {200, _} =
+             Client.put_state(@alice, room_id, "m.room.member", @bob.user_id, %{
+               "membership" => "invite"
+             })
+  end
+
   test "a room made with an alias is found and joined by it" do
     room_id = room!(@alice, %{"room_alias_name" => "tea", "preset" => "public_chat"})
 

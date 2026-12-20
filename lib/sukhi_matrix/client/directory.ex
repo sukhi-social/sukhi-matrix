@@ -122,6 +122,53 @@ defmodule SukhiMatrix.Client.Directory do
   def name_new_room(nil, _room_id, _creator), do: :ok
   def name_new_room(name, room_id, creator), do: DirStore.put_alias(name, room_id, creator)
 
+  @doc """
+  May `content` be the room's `m.room.canonical_alias`? Each name it adds
+  (`alias`, `alt_aliases`) has to be a name of this room already, so a room
+  cannot show itself under another's. Names it had already are left alone.
+  """
+  @spec check_canonical(String.t(), map()) :: :ok | reply()
+  def check_canonical(room_id, content) do
+    alt = Map.get(content, "alt_aliases", [])
+
+    if is_list(alt) do
+      had =
+        case Room.state(room_id) do
+          {:ok, state} -> names(get_in(state, [{@canonical, ""}, "content"]) || %{})
+          {:error, :not_found} -> []
+        end
+
+      Enum.reduce_while(names(content) -- had, :ok, fn name, :ok ->
+        case points_to(name, room_id) do
+          :ok -> {:cont, :ok}
+          err -> {:halt, err}
+        end
+      end)
+    else
+      error(400, "M_INVALID_PARAM", "alt_aliases must be a list")
+    end
+  end
+
+  # The names a canonical alias event gives; none, or "", is no name.
+  defp names(content) do
+    alt = content["alt_aliases"]
+
+    Enum.reject(
+      [content["alias"] | if(is_list(alt), do: alt, else: [])],
+      &(&1 in [nil, ""])
+    )
+  end
+
+  defp points_to(name, room_id) do
+    with true <- is_binary(name) and String.starts_with?(name, "#") and String.valid?(name),
+         %{room_id: ^room_id} <- DirStore.find_alias(name) do
+      :ok
+    else
+      false -> error(400, "M_INVALID_PARAM", "Not a room alias")
+      _ -> error(400, "M_BAD_ALIAS", "That alias does not name this room")
+    end
+  end
+
   # ── the directory ───────────────────────────────────────────────────────
 
   @doc "`GET /directory/list/room/{roomId}`."
@@ -208,7 +255,7 @@ defmodule SukhiMatrix.Client.Directory do
             "join_rule" => content.("m.room.join_rules", "join_rule") || "invite",
             "name" => content.("m.room.name", "name"),
             "topic" => content.("m.room.topic", "topic"),
-            "canonical_alias" => content.(@canonical, "alias"),
+            "canonical_alias" => own_alias(content.(@canonical, "alias"), room_id),
             "avatar_url" => content.("m.room.avatar", "url"),
             "room_type" => content.("m.room.create", "type")
           }
@@ -220,6 +267,11 @@ defmodule SukhiMatrix.Client.Directory do
       _ ->
         []
     end
+  end
+
+  # A name may have been taken away since, and given to another room.
+  defp own_alias(name, room_id) do
+    if is_binary(name) and points_to(name, room_id) == :ok, do: name
   end
 
   defp matches?(_entry, nil), do: true
