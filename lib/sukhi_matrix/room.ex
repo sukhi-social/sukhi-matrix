@@ -19,6 +19,8 @@ defmodule SukhiMatrix.Room do
   @registry SukhiMatrix.RoomRegistry
   @supervisor SukhiMatrix.RoomSupervisor
   @idle_ms 10 * 60 * 1000
+  # a call that may go to another server (an invite, a missing event)
+  @long_ms 45_000
 
   @doc """
   What the application supervises for rooms: the registry of room processes, their
@@ -151,11 +153,39 @@ defmodule SukhiMatrix.Room do
   and nothing new is made. It is checked here, in the room's one process, so
   two retries racing each other make one event.
   """
-  @spec submit(String.t(), map(), Events.signer()) ::
+  @spec submit(String.t(), map(), Events.signer(), keyword()) ::
           {:ok, String.t()} | {:error, :not_found | :forbidden | :unsealable | term()}
-  def submit(room_id, fields, signer \\ &signer/0) do
-    call(room_id, {:send, fields, signer, System.system_time(:millisecond)})
+  def submit(room_id, fields, signer \\ &signer/0, opts \\ []) do
+    call(
+      room_id,
+      {:send, fields, signer, System.system_time(:millisecond), opts[:finalize]},
+      @long_ms
+    )
   end
+
+  @doc """
+  What another server is told when it joins: the room's version, current
+  state and forward extremities, as the room's process holds them.
+  """
+  @spec snapshot(String.t()) ::
+          {:ok,
+           %{
+             version: String.t(),
+             state: Events.state(),
+             extremities: [map()],
+             group: String.t() | nil
+           }}
+          | {:error, :not_found}
+  def snapshot(room_id), do: call(room_id, :snapshot)
+
+  @doc """
+  An event from another server, `origin`, already checked at the edge
+  (`SukhiMatrix.Federation.Receive.prepare/3`). `{:ok, :accepted | :soft_failed | :duplicate}`
+  or `{:error, reason}`. See `SukhiMatrix.Federation.Receive.accept/3`.
+  """
+  @spec accept(String.t(), map(), String.t(), String.t()) ::
+          {:ok, atom()} | {:error, term()}
+  def accept(room_id, pdu, origin, me), do: call(room_id, {:accept, pdu, origin, me}, @long_ms)
 
   @doc "The room's current state, as its process holds it."
   @spec state(String.t()) :: {:ok, Events.state()} | {:error, :not_found}
@@ -163,11 +193,11 @@ defmodule SukhiMatrix.Room do
 
   # A process that stopped for idleness just as the call reached it handled
   # nothing: ask a new one, once.
-  defp call(room_id, message, tries \\ 2) do
-    with {:ok, pid} <- process(room_id), do: GenServer.call(pid, message)
+  defp call(room_id, message, timeout \\ 5_000, tries \\ 2) do
+    with {:ok, pid} <- process(room_id), do: GenServer.call(pid, message, timeout)
   catch
     :exit, {reason, _} when reason in [:noproc, :normal] and tries > 1 ->
-      call(room_id, message, tries - 1)
+      call(room_id, message, timeout, tries - 1)
   end
 
   defp process(room_id) do
@@ -201,23 +231,52 @@ defmodule SukhiMatrix.Room do
         {:stop, :not_found}
 
       room ->
+        state = Store.state(room_id)
+        extremities = Enum.map(Store.extremities(room_id), & &1.pdu)
+
         st = %{
           room_id: room_id,
           version: room.version,
-          state: Store.state(room_id),
-          latest: Store.latest(room_id)
+          state: state,
+          extremities: extremities,
+          group: starting_group(room_id, state, Store.extremities(room_id))
         }
 
         {:ok, st, @idle_ms}
     end
   end
 
+  # The group a room starts with: its one extremity's, made now (from the
+  # current state) for a room that was written before groups existed.
+  defp starting_group(_room_id, _state, [%{state_group: group}]) when is_binary(group), do: group
+  defp starting_group(_room_id, _state, []), do: nil
+  defp starting_group(_room_id, _state, [_, _ | _]), do: nil
+
+  defp starting_group(room_id, state, [%{event_id: event_id}]) do
+    group = Store.put_group(room_id, state)
+    :ok = Store.set_group(event_id, group)
+    group
+  end
+
   @impl true
   def handle_call(:state, _from, st), do: {:reply, {:ok, st.state}, st, @idle_ms}
 
-  def handle_call({:send, fields, signer, now}, _from, st) do
+  def handle_call(:snapshot, _from, st) do
+    st = ensure_group(st)
+
+    {:reply,
+     {:ok, %{version: st.version, state: st.state, extremities: st.extremities, group: st.group}},
+     st, @idle_ms}
+  end
+
+  def handle_call({:accept, pdu, origin, me}, _from, st) do
+    {reply, st} = SukhiMatrix.Federation.Receive.accept(st, pdu, origin, me)
+    {:reply, reply, st, @idle_ms}
+  end
+
+  def handle_call({:send, fields, signer, now, finalize}, _from, st) do
     case sent_before(st.room_id, fields) do
-      nil -> make(fields, signer, now, st)
+      nil -> make(fields, signer, now, finalize, st)
       event_id -> {:reply, {:ok, event_id}, st, @idle_ms}
     end
   end
@@ -231,11 +290,22 @@ defmodule SukhiMatrix.Room do
 
   defp sent_before(_room_id, _fields), do: nil
 
-  defp make(fields, signer, now, st) do
+  defp make(fields, signer, now, finalize, st) do
     with {:ok, pdu} <-
-           Events.next(st.version, st.room_id, st.state, st.latest, fields, signer, now),
-         :ok <- Store.append(st.room_id, [pdu], txn_of(fields, pdu)) do
-      st = redact(%{st | latest: pdu, state: Events.put_state(st.state, pdu)}, pdu)
+           Events.next(st.version, st.room_id, st.state, st.extremities, fields, signer, now),
+         {:ok, pdu} <- finalized(pdu, finalize),
+         state = Events.put_state(st.state, pdu),
+         {st, group} = group_after(st, pdu, state),
+         txn = txn_of(fields, pdu),
+         :ok <-
+           Store.accept(st.room_id, pdu,
+             group: group,
+             txn: txn[pdu["event_id"]],
+             state: if(is_binary(pdu["state_key"]), do: state),
+             extremities: [pdu["event_id"]]
+           ) do
+      st = redact(%{st | extremities: [pdu], state: state, group: group}, pdu)
+      SukhiMatrix.Federation.Outbox.sent(st.room_id, pdu, st.state, [])
       Wake.ring(listeners(st.state, pdu))
       {:reply, {:ok, pdu["event_id"]}, st, @idle_ms}
     else
@@ -243,12 +313,30 @@ defmodule SukhiMatrix.Room do
     end
   end
 
+  defp finalized(pdu, nil), do: {:ok, pdu}
+  defp finalized(pdu, fun), do: fun.(pdu)
+
+  # The state group right after `pdu`: the same one if it is not state.
+  defp group_after(st, pdu, state) do
+    st = ensure_group(st)
+
+    if is_binary(pdu["state_key"]),
+      do: {st, Store.put_group(st.room_id, state)},
+      else: {st, st.group}
+  end
+
+  # With several extremities the room's current state is a resolution that
+  # no event holds: it gets a group of its own when one is needed.
+  defp ensure_group(%{group: nil} = st), do: %{st | group: Store.put_group(st.room_id, st.state)}
+  defp ensure_group(st), do: st
+
   defp txn_of(%{"txn" => txn}, pdu) when is_binary(txn), do: %{pdu["event_id"] => txn}
   defp txn_of(_fields, _pdu), do: %{}
 
   # Who a new event is news to: everyone joined or invited, and whoever a
   # membership event is about (the one who just left, or was let in).
-  defp listeners(state, pdu) do
+  @doc false
+  def listeners(state, pdu) do
     members =
       for {{"m.room.member", user}, %{"content" => %{"membership" => m}}} <- state,
           m in ["join", "invite"],
@@ -267,7 +355,8 @@ defmodule SukhiMatrix.Room do
   # out: the kept event loses its content, in the store and, if it holds
   # state now, in the state. Anything else stays as it was (the redaction
   # itself is still in the room, as the spec has it).
-  defp redact(st, %{"type" => "m.room.redaction", "sender" => sender} = redaction) do
+  @doc false
+  def redact(st, %{"type" => "m.room.redaction", "sender" => sender} = redaction) do
     with id when is_binary(id) <- Events.redacts(redaction),
          %{room_id: room_id, pdu: target} <- Store.event(id),
          true <- room_id == st.room_id,
@@ -280,7 +369,7 @@ defmodule SukhiMatrix.Room do
     end
   end
 
-  defp redact(st, _pdu), do: st
+  def redact(st, _pdu), do: st
 
   defp replace_held(state, %{"type" => type, "state_key" => key, "event_id" => id} = kept) do
     case state do

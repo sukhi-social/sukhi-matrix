@@ -51,12 +51,28 @@ defmodule SukhiMatrix.Schema.Event do
     field :depth, :integer
     field :pdu, :map
     field :txn, :string
+    # the room's state right after this event (`matrix_state_groups`), nil if not known
+    field :state_group, :string
+    field :kind, :string, default: "timeline"
   end
 
   def changeset(event, attrs) do
     event
     # "" is a state key, not a blank one
-    |> cast(attrs, [:event_id, :room_id, :event_type, :state_key, :sender, :depth, :pdu, :txn],
+    |> cast(
+      attrs,
+      [
+        :event_id,
+        :room_id,
+        :event_type,
+        :state_key,
+        :sender,
+        :depth,
+        :pdu,
+        :txn,
+        :state_group,
+        :kind
+      ],
       empty_values: []
     )
     |> validate_required([:event_id, :room_id, :event_type, :sender, :depth, :pdu])
@@ -531,5 +547,27 @@ defmodule SukhiMatrix.Schema.Media do
     |> cast(attrs, [:media_id, :user_id, :content_type, :filename, :size, :source_url])
     |> validate_required([:media_id, :user_id, :content_type, :size])
     |> unique_constraint(:media_id, name: "matrix_media_media_id_index")
+  end
+end
+
+defmodule SukhiMatrix.Schema.StateGroup do
+  @moduledoc "The state of a room at some point: `[type, state_key, event_id]` triples."
+  use Ecto.Schema
+
+  @primary_key {:id, Ecto.UUID, autogenerate: [version: 7, precision: :monotonic]}
+  schema "matrix_state_groups" do
+    field :room_id, :string
+    field :state, :map
+  end
+end
+
+defmodule SukhiMatrix.Schema.Extremity do
+  @moduledoc "An event of a room that no other event has as a `prev_event` yet."
+  use Ecto.Schema
+
+  @primary_key {:id, Ecto.UUID, autogenerate: [version: 7, precision: :monotonic]}
+  schema "matrix_extremities" do
+    field :room_id, :string
+    field :event_id, :string
   end
 end

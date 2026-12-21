@@ -124,7 +124,67 @@ defmodule SukhiMatrix.Plug do
   defp federation(["v1", "query", "directory"]),
     do: server(%{"GET" => fn conn, caller -> Server.query_directory(caller, query(conn)) end})
 
+  defp federation(["v1", "query", "profile"]),
+    do: server(%{"GET" => fn conn, caller -> Server.query_profile(caller, query(conn)) end})
+
+  defp federation(["v1", "make_join", room, user]) do
+    server(%{
+      "GET" => fn conn, caller -> Server.make_join(caller, room, user, versions(conn)) end
+    })
+  end
+
+  defp federation(["v1", "make_leave", room, user]),
+    do: server(%{"GET" => fn _, caller -> Server.make_leave(caller, room, user) end})
+
+  defp federation(["v2", "send_join", room, event_id]),
+    do:
+      server(%{
+        "PUT" => fn conn, caller -> Server.send_join(caller, room, event_id, body(conn)) end
+      })
+
+  defp federation(["v2", "send_leave", room, event_id]),
+    do:
+      server(%{
+        "PUT" => fn conn, caller -> Server.send_leave(caller, room, event_id, body(conn)) end
+      })
+
+  defp federation(["v2", "invite", room, event_id]),
+    do:
+      server(%{"PUT" => fn conn, caller -> Server.invite(caller, room, event_id, body(conn)) end})
+
+  defp federation(["v1", "send", txn]),
+    do: server(%{"PUT" => fn conn, caller -> Server.send(caller, txn, body(conn)) end})
+
+  defp federation(["v1", "state", room]),
+    do: server(%{"GET" => fn conn, caller -> Server.state(caller, room, query(conn)) end})
+
+  defp federation(["v1", "state_ids", room]),
+    do: server(%{"GET" => fn conn, caller -> Server.state_ids(caller, room, query(conn)) end})
+
+  defp federation(["v1", "event", event_id]),
+    do: server(%{"GET" => fn _, caller -> Server.event(caller, event_id) end})
+
+  defp federation(["v1", "backfill", room]) do
+    server(%{
+      "GET" => fn conn, caller ->
+        Server.backfill(caller, room, query(conn), query_list(conn, "v"))
+      end
+    })
+  end
+
+  defp federation(["v1", "get_missing_events", room]),
+    do:
+      server(%{
+        "POST" => fn conn, caller -> Server.get_missing_events(caller, room, body(conn)) end
+      })
+
   defp federation(_), do: nil
+
+  # `ver=10&ver=11`: a key that repeats
+  defp query_list(conn, name),
+    do: for({^name, v} <- URI.query_decoder(conn.query_string), do: v)
+
+  defp versions(conn), do: query_list(conn, "ver")
 
   defp server(methods), do: {:server, methods}
 

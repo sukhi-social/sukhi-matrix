@@ -74,21 +74,24 @@ defmodule SukhiMatrix.Room.Events do
   defp with_room_id(fields, _version, room_id), do: Map.put(fields, "room_id", room_id)
 
   @doc """
-  The event that follows `latest` in the room, made from `fields` (`type`,
+  The event that follows `latest` in the room (an event, or all the room's
+  forward extremities), made from `fields` (`type`,
   `sender`, `content`, and `state_key` for state), sealed, and checked
   against `state`.
   """
   @spec next(String.t(), String.t(), state(), Pdu.event(), map(), signer(), integer()) ::
           {:ok, Pdu.event()} | {:error, :forbidden | :unsealable | :too_large}
   def next(version, room_id, state, latest, fields, signer, now) do
+    latest = List.wrap(latest)
+
     fields =
       fields
       |> Map.take(~w(type sender content state_key redacts))
       |> Map.merge(%{
         "room_id" => room_id,
         "origin_server_ts" => now,
-        "depth" => latest["depth"] + 1,
-        "prev_events" => [latest["event_id"]]
+        "depth" => (latest |> Enum.map(& &1["depth"]) |> Enum.max()) + 1,
+        "prev_events" => Enum.map(latest, & &1["event_id"])
       })
 
     fields = Map.put(fields, "auth_events", auth_events(version, fields, state))
