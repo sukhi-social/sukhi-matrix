@@ -338,7 +338,10 @@ defmodule SukhiMatrix.Federation.Receive do
              group: group,
              state: if(changed?(st.state, current), do: current),
              extremities: Enum.map(extremities, & &1["event_id"]),
-             also: relay(st, pdu, current) ++ AppService.Outbox.plan(st.room_id, pdu, current)
+             also:
+               relay(st, pdu, current) ++
+                 AppService.Outbox.plan(st.room_id, pdu, current) ++
+                 SukhiMatrix.Topics.plan(st.room_id, pdu)
            ) do
       st = Room.redact(%{st | extremities: extremities, state: current, group: nil}, pdu)
       st = if length(extremities) == 1, do: %{st | group: group}, else: st

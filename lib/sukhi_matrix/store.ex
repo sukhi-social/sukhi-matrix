@@ -270,7 +270,13 @@ defmodule SukhiMatrix.Store do
         {:error, :not_found}
 
       event ->
-        {:ok, _} = Repo.update(Event.redact_changeset(event, redacted_pdu))
+        # the topic index follows in the same write
+        Repo.locked(fn ->
+          touched = SukhiMatrix.Topics.redacted(Repo, event)
+          {:ok, _} = Repo.update(Event.redact_changeset(event, redacted_pdu))
+          SukhiMatrix.Topics.refresh(Repo, touched)
+        end)
+
         :ok
     end
   end

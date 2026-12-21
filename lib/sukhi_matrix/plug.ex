@@ -214,6 +214,13 @@ defmodule SukhiMatrix.Plug do
   defp client(["v1", "appservice", id, "ping"]),
     do: {:user, %{"POST" => fn conn, who -> SukhiMatrix.AppService.ping(who, id, body(conn)) end}}
 
+  # not standard (unstable): the topics of a room (docs/MIGRATION.md, "Topics")
+  defp client(["unstable", "org.sukhi.topics", "rooms", room, "topics"]),
+    do: {:user, %{"GET" => fn conn, who -> Client.Topics.list(who, room, query(conn)) end}}
+
+  defp client(["unstable", "org.sukhi.topics", "rooms", room, "topics", root]),
+    do: {:user, %{"GET" => fn _, who -> Client.Topics.get(who, room, root) end}}
+
   defp client(["v3" | rest]), do: user(rest)
   defp client(["v1", "media" | rest]), do: media(rest)
   defp client(_), do: nil

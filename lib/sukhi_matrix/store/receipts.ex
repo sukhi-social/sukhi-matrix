@@ -28,6 +28,21 @@ defmodule SukhiMatrix.Store.Receipts do
     do: Repo.all(from r in Receipt, where: r.room_id in ^room_ids and r.stream > ^since)
 
   @doc """
+  How far `user_id` has read the whole room (`m.read`, not in a thread): the
+  record ID of the event, or nil.
+  """
+  @spec read_at(String.t(), String.t()) :: String.t() | nil
+  def read_at(room_id, user_id) do
+    Repo.one(
+      from r in Receipt,
+        where:
+          r.room_id == ^room_id and r.user_id == ^user_id and r.receipt_type == "m.read" and
+            r.thread_id == "",
+        select: r.event_at
+    )
+  end
+
+  @doc """
   Keep that `user_id` has read up to `event_id` (stored under the record ID
   `event_at`) at `ts`. `:old` when the receipt kept is already as far or
   further on.

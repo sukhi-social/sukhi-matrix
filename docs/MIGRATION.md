@@ -103,6 +103,30 @@ What infra needs:
 - `url` is loka's public https URL. nginx in front of loka must pass `/_matrix/app/` (`/_matrix/app/v1/transactions/`, `/users/`, `/rooms/`, `/ping`) through to loka, and loka must accept the hs_token only.
 - nginx in front of sukhi-matrix already passes `/_matrix/client/`; `/register` and `/appservice/{id}/ping` are under it.
 
+## Topics (Zulip-like threads)
+Code: `lib/sukhi_matrix/topics.ex` (the index), `lib/sukhi_matrix/client/topics.ex` (the API), `lib/mix/tasks/sukhi_matrix.topics.rebuild.ex`. **Unstable and not standard**: the path says `unstable`, the field is `org.sukhi.topic`; both change when it is settled. The design memo is `sukhi-matrix-topics-spec.md` (steps 1 to 3 are done here; the screen and the standard parts, below, are not).
+
+A topic is its first message: an `m.room.message` with `org.sukhi.topic` in its content (the title). Messages that relate to it as `m.thread` are its other messages; the title is changed by an edit (`m.replace`, the title in `m.new_content`) by the sender of the first message. The title is normalised for comparing in one function, `SukhiMatrix.Topics.key/1` (NFKC, lower case, no space at either end); a blank title or one over 255 characters is no topic. Two topics may have the same title.
+
+Done:
+- **Index** `matrix_topics` (migration `20261223000001`): a row for each first message (room, root, title and normalised title, last event/stream/time/sender, count with the first message, `redacted`), and an index on the messages' `m.relates_to` event ID. Kept up to date in the same write as the event, under the stream lock: for events we make (`Room.make`) and the ones other servers send (`Federation.Receive.add`), through `Store.accept`'s `:also`; a redaction (`Store.redact`) is in its write too and makes the row of the topic again. An index that fails is not allowed to fail the event: its statements run behind a savepoint and an error is logged (the room and the module, not the event); `/sync` and `/messages` never read the index. Made again from the events: `mix sukhi_matrix.topics.rebuild [roomId]` (takes the stream lock). A redacted first message has lost its title with its content, so a rebuild has no row for it (the incremental row is `redacted`; neither is listed).
+- **API** (as a user; an `as_token` with `?user_id=` too): `GET /_matrix/client/unstable/org.sukhi.topics/rooms/{roomId}/topics?from=&limit=` (limit 20, at most 100; newest message first; `next_batch` is the stream position of the last topic, for `from`) and `.../topics/{rootEventId}` (404 if none or none of it is visible). Each topic: `root_event_id`, `topic`, `last_event_id`, `last_ts`, `last_sender`, `message_count`, `senders`, `unread`. The count, senders and last message are those of the messages the reader may see (`History.visible`, as `/messages`); a topic with none is not shown. `unread`: the topic's visible messages after the reader's `m.read` receipt for the whole room (no receipt: all; their own messages count). 403 for a room one is not joined to, 400 `M_INVALID_PARAM` for a room with `m.room.encryption`, 404 for an unknown room.
+
+Not done:
+| Part | Note |
+|---|---|
+| the screen, moving a message (a repost with `org.sukhi.moved_from`) | memo step 4 |
+| standard parts: `unsigned["m.relations"]` (`m.thread`, `m.replace`) on events, `GET /rooms/{roomId}/relations/...`, `unread_thread_notifications` in `/sync` | memo step 5. Standard clients do not see topics as threads until then |
+| the list reads each page's messages (`m.thread` of the page's topics) from the events | fine to thousands of messages in a topic; a count and sender list kept per user would be needed beyond |
+| an edit of a message that is not a first message, a topic in a room that is later encrypted | ignored |
+| virtual servers | the index key starts with `room_id`; a server column is added before it with the rest |
+
+Undecided (from the memo, left as it is):
+- a read position for each topic (now the room's), and whether `m.read.private` counts (now only `m.read`) and whether the reader's own messages count (now they do);
+- how fine the normalisation is (full-width and half-width, spaces inside a title);
+- where the screen is made; how far the standard parts go;
+- how loka chooses a title.
+
 ## Before virtual servers
 What assumes one server name today:
 - `SukhiMatrix.server_name/0`, `user_id/1`, `local_user?/1`, `federation_address/0`, `client_base_url/0` (and `Client.Directory`, `Profile`, `Media` using them); `Federation.Self` wraps `local_user?/1` and `default/0`.
