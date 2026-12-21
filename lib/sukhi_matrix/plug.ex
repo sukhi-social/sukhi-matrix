@@ -27,6 +27,7 @@ defmodule SukhiMatrix.Plug do
   each call proved by its `X-Matrix` header (`SukhiMatrix.Federation.Auth`):
   `make_join`, `send_join`, `make_leave`, `send_leave`, `invite`, `send`,
   `state`, `state_ids`, `event`, `backfill`, `get_missing_events`,
+  `user/keys/query`, `user/keys/claim`,
   `query/directory`, `query/profile`.
 
   Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
@@ -183,6 +184,12 @@ defmodule SukhiMatrix.Plug do
       server(%{
         "POST" => fn conn, caller -> Server.get_missing_events(caller, room, body(conn)) end
       })
+
+  defp federation(["v1", "user", "keys", "query"]),
+    do: server(%{"POST" => fn conn, caller -> Server.user_keys_query(caller, body(conn)) end})
+
+  defp federation(["v1", "user", "keys", "claim"]),
+    do: server(%{"POST" => fn conn, caller -> Server.user_keys_claim(caller, body(conn)) end})
 
   defp federation(_), do: nil
 

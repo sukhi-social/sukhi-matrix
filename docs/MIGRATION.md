@@ -53,24 +53,24 @@ Code is under `lib/sukhi_matrix/federation/`. A request from another server is `
 - **Graph.** `matrix_events.kind` is `timeline` (in the stream), `outlier` (only authorises others), `soft_failed`, or `history` (fetched later, not in the stream). `matrix_extremities` holds a room's forward extremities; our events follow all of them. `matrix_state_groups` holds the state after an event (`matrix_events.state_group`); a state event makes a whole new group (no deltas yet: big rooms pay in space). Rooms from before federation get a group for their newest event when their process starts; older events have none, so a server cannot ask for state at them.
 - **Receiving** (`Receive`): the room's rules against the state the event's own `auth_events` make, then against the state before it (prev events' state groups; resolved if there are several), then against the current state: failing the last only is `soft_failed`. An event that fails earlier is refused and not kept. Missing auth events: `GET /event`; missing prev events: `get_missing_events` (at most 20 events per incoming one). A content hash that does not match keeps the event redacted.
 - **State resolution** is the sara program (`MATRIX_SARA_BIN`, `Rules.Sara` as a Port). States that agree are not sent to it. If they do not agree and it is not running, the event is refused and a line is logged; nothing is guessed.
-- **Sending**: one Oban job per event and server, transaction ID made from `{origin, destination, event}` so a retry is the same transaction. Retried on transport errors, 5xx, 429, 404 with 30 s doubling to 6 h, 20 tries (about three days). Not retried on other 4xx or an `error` for the event. Events are queued after they are stored, not in the same write; a lost job is made up for by `get_missing_events` when the next event arrives. A server that joins through us is told of the others, and the others of its join, by us.
+- **Sending**: `matrix_outbox` holds one row per PDU or EDU and destination; our event and its rows (and the Oban job) are written in one transaction with the event itself. One job per `{origin, destination}` (unique while waiting) sends in order, up to 50 PDUs and 100 EDUs a transaction, up to 20 transactions a run; a batch that was not acknowledged is sent again as it was (same transaction ID). Retried on transport errors, 5xx, 429, 404, 408 with 30 s doubling to 6 h, 20 tries (about three days); then the rows are dropped. Another 4xx drops the batch; an `error` for one event is logged only. EDUs have a time to live (typing: 30 s) and are dropped when late. A server that joins through us is told of the others, and the others of its join, by us.
+- **EDUs** (`Federation.Edu`, `Federation.Keys`): taken in: `m.typing`, `m.receipt` (`m.read` only), `m.direct_to_device`, `m.device_list_update`, `m.signing_key_update`; each is checked to be about a user of the sending server, and typing and receipts for a room the user is joined to. Presence and other types are let go. Sent: typing and `m.read` receipts of our users to the servers of the room, to-device messages to remote users (one EDU a server), device list and cross-signing changes to the servers of those who share a room. `stream_id` is the time in ms and `prev_id` is always empty (no chain is kept).
+- **E2EE keys of remote users**: `/keys/query` and `/keys/claim` ask the user's server (`user/keys/query`, `user/keys/claim`) every time, concurrently, 10 s; a server that fails is in `failures`. What comes back is cut to that server's users and devices asked for; the device's self-signature is not checked by us (the client does). We answer `user/keys/query` (devices, master, self-signing; no user-signing, and no device display names) and `user/keys/claim`.
 - **Remote users in /sync**: their member events are state like any other; invites of ours from other servers carry `invite_room_state`. Aliases of other servers are resolved with `query/directory` (join by alias, `GET /directory/room/…`), profiles with `query/profile`.
-- **Pull**: `Backfill.run/3` fetches events before our oldest from the room's servers and keeps them as `history`; `Backfill.drop/1` lets them go. Not yet called by `/messages`, and nothing trims old `timeline` events.
+- **Pull**: `/messages` walks the stream, then (if the room's history is visible) `history` events by `d<depth>` tokens, and when that is short `Backfill.run/3` fetches events before our oldest from the room's servers and keeps them as `history`. `Trim` (Oban cron, hourly) drops `history` older than `history_days` (default 7), and, if `message_days` is set, old timeline messages that are not extremities or state.
+- **Gaps**: when `get_missing_events` does not reach the known events, `Receive` asks `/state` after the prev event (at most 5000 events, 5 gaps an event) and takes the state as the state group.
 
 Not done (federation):
 | Part | Needs |
 |---|---|
-| EDUs (typing, receipts, presence, device lists, to-device) | accepted by `PUT /send` and ignored; nothing is sent |
+| presence EDUs, `m.receipt` of `m.read.private`/threads other than data's `thread_id`, device list `prev_id` chains | not taken in / not sent; a server that missed an update learns on the next `keys/query` |
 | `send_join` v1, `omit_members`, restricted joins (`allow` is not checked, so they are refused unless invited), knocking, third party invites | |
 | rejected events are not kept | the spec keeps them for auth chain differences |
-| a gap larger than `get_missing_events` covers | fetch `state_ids` at the event, as Synapse does |
 | notary key queries, SRV records, well-known cache | `RemoteKeys` asks the server itself; `Http` reads well-known for every request |
-| `/publicRooms` of other servers, `/user/devices`, `/user/keys/query` of other servers | remote E2EE keys |
-| `/messages` over history, trimming | wire `Store.history_before/3` and a token that can name it |
+| `/publicRooms` of other servers, `GET /user/devices/{userId}` | |
+| cached remote device lists | every `/keys/query` asks the remote; `device_lists.changed` for remote users relies on their EDUs |
 | room versions 1 and 2 | refused |
 | a rate limit on our incoming `/send` | the proxy's, as for clients |
-| sending events and the Oban job in one write | an outbox table |
-| ordering per destination, batching up to 50 PDUs | now one job per event |
 
 ## Before virtual servers
 What assumes one server name today:
@@ -84,7 +84,7 @@ What assumes one server name today:
 - Tests: `FakeServer` plays another server; two real instances in one test need the above.
 
 ## Open
-- Plan doc says drop typing; it is ported and on, as in sukhi-fedi #269. Decide. (Typing is not sent to other servers.)
+- Plan doc says drop typing; it is ported and on, as in sukhi-fedi #269. Decide. (Typing is sent to other servers as it is on.)
 - Should `soft_failed` events be sent to clients? They are not.
 - Where to keep rejected events, and for how long.
 - State groups as full copies or deltas, once a room has thousands of members.

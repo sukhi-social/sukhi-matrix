@@ -14,7 +14,7 @@ defmodule SukhiMatrix.Federation.Server do
   """
 
   alias Polyjuice.Util.RoomVersion
-  alias SukhiMatrix.Federation.{Auth, Check, Receive, Self}
+  alias SukhiMatrix.Federation.{Auth, Check, Edu, Keys, Receive, Self}
   alias SukhiMatrix.{Pdu, Room, Rules, Store, Wake}
   alias SukhiMatrix.Client.Profile
   alias SukhiMatrix.Room.Events
@@ -72,7 +72,7 @@ defmodule SukhiMatrix.Federation.Server do
   `PUT /send/{txnId}`: events and ephemeral events. Each event is taken in
   by itself; the answer says which were not, and why. A transaction is not
   remembered: an event seen again is answered as taken (`:duplicate`).
-  EDUs (typing, receipts, presence, device lists) are accepted and not used yet.
+  EDUs are taken in by `SukhiMatrix.Federation.Edu`; they have no answer.
   """
   @spec send(caller(), String.t(), map()) :: reply()
   def send(%{origin: origin, destination: me}, _txn, %{"pdus" => pdus} = body)
@@ -87,11 +87,21 @@ defmodule SukhiMatrix.Federation.Server do
         error(400, "M_TOO_LARGE", "At most #{@max_edus} EDUs")
 
       true ->
-        {200, %{"pdus" => Map.new(pdus, &take_in(me, origin, &1))}}
+        results = Map.new(pdus, &take_in(me, origin, &1))
+        Enum.each(edus, &Edu.take(origin, me, &1))
+        {200, %{"pdus" => results}}
     end
   end
 
   def send(_caller, _txn, _body), do: error(400, "M_BAD_JSON", "pdus must be a list")
+
+  @doc "`POST /user/keys/query`."
+  @spec user_keys_query(caller(), map()) :: reply()
+  def user_keys_query(caller, body), do: Keys.query(caller, body)
+
+  @doc "`POST /user/keys/claim`."
+  @spec user_keys_claim(caller(), map()) :: reply()
+  def user_keys_claim(caller, body), do: Keys.claim(caller, body)
 
   defp take_in(me, origin, %{"room_id" => room_id} = wire) when is_binary(room_id) do
     case Receive.prepare(me, room_id, wire) do
