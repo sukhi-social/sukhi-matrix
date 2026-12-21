@@ -41,6 +41,8 @@ defmodule SukhiMatrix.Plug do
   import Plug.Conn
 
   alias SukhiMatrix.{Auth, Client, ServerKeys}
+  alias SukhiMatrix.Federation
+  alias SukhiMatrix.Federation.Server
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media, Profile}
 
   @unrecognized JSON.encode!(%{"errcode" => "M_UNRECOGNIZED", "error" => "Unrecognized request"})
@@ -81,6 +83,14 @@ defmodule SukhiMatrix.Plug do
     end
   end
 
+  # Another server, proved by its X-Matrix header (`SukhiMatrix.Federation.Auth`).
+  defp serve(conn, :server, endpoint) do
+    case Federation.Auth.verify(federation_request(conn)) do
+      {:ok, caller} -> answer(conn, endpoint.(conn, caller))
+      {status, body} -> reply(conn, {status, body})
+    end
+  end
+
   defp serve(conn, :sukhi, endpoint) do
     if Auth.sukhi?(conn),
       do: answer(conn, endpoint.(conn, nil)),
@@ -102,6 +112,7 @@ defmodule SukhiMatrix.Plug do
   defp route([".well-known", "matrix", "server"]), do: get(&well_known_server/2)
   defp route([".well-known", "matrix", "client"]), do: get(&well_known_client/2)
 
+  defp route(["_matrix", "federation" | rest]), do: federation(rest)
   defp route(["_matrix", "client" | rest]), do: client(rest)
   defp route(["_matrix", "media", "v3", "upload"]), do: {:user, %{"POST" => &Media.upload/2}}
 
@@ -109,6 +120,13 @@ defmodule SukhiMatrix.Plug do
     do: {:sukhi, %{"DELETE" => fn _, _ -> device_gone(localpart, device_id) end}}
 
   defp route(_), do: nil
+
+  defp federation(["v1", "query", "directory"]),
+    do: server(%{"GET" => fn conn, caller -> Server.query_directory(caller, query(conn)) end})
+
+  defp federation(_), do: nil
+
+  defp server(methods), do: {:server, methods}
 
   defp client(["versions"]), do: get(fn _, _ -> Client.versions() end)
   defp client(["v1", "auth_metadata"]), do: get(fn _, _ -> Client.auth_metadata() end)
@@ -314,6 +332,25 @@ defmodule SukhiMatrix.Plug do
   defp body(_conn), do: %{}
 
   defp query(conn), do: fetch_query_params(conn).query_params
+
+  # What `Federation.Auth` checks: the path and query as they came, and the
+  # body of a PUT or POST (a body that is not an object was refused as no body).
+  defp federation_request(conn) do
+    uri =
+      case conn.query_string do
+        "" -> conn.request_path
+        qs -> conn.request_path <> "?" <> qs
+      end
+
+    body = if conn.method in ["PUT", "POST"], do: body(conn), else: :none
+
+    %{
+      method: conn.method,
+      uri: uri,
+      authorization: List.first(get_req_header(conn, "authorization")),
+      body: body
+    }
+  end
 
   # A device this server never saw is gone already.
   defp device_gone(localpart, device_id) do
