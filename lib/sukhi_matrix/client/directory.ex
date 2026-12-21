@@ -21,7 +21,7 @@ defmodule SukhiMatrix.Client.Directory do
   server is asked of that server.
   """
 
-  alias SukhiMatrix.{Limits, Room, Store}
+  alias SukhiMatrix.{AppService, Limits, Room, Store}
   alias SukhiMatrix.Federation.{Query, Self}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Room.Events
@@ -45,6 +45,8 @@ defmodule SukhiMatrix.Client.Directory do
         {:error, _} -> error(502, "M_UNKNOWN", "The alias's server could not be reached")
       end
     else
+      _ = AppService.ensure_alias(name)
+
       case DirStore.find_alias(name) do
         nil -> error(404, "M_NOT_FOUND", "No room has that alias")
         row -> {200, %{"room_id" => row.room_id, "servers" => [SukhiMatrix.server_name()]}}
@@ -63,6 +65,8 @@ defmodule SukhiMatrix.Client.Directory do
   @doc "The room an alias names, for joining by alias: `{:ok, room_id}` or a reply."
   @spec room_of(String.t()) :: {:ok, String.t()} | reply()
   def room_of(name) do
+    _ = AppService.ensure_alias(name)
+
     case DirStore.find_alias(name) do
       nil -> error(404, "M_NOT_FOUND", "No room has that alias")
       row -> {:ok, row.room_id}
@@ -73,6 +77,7 @@ defmodule SukhiMatrix.Client.Directory do
   @spec put_alias(Auth.t(), String.t(), map()) :: reply()
   def put_alias(%Auth{} = who, name, body) do
     with :ok <- valid_alias(name),
+         :ok <- not_exclusive(who, name),
          {:ok, room_id} <- room_id(body["room_id"]),
          {:ok, _version, _state} <- joined(who, room_id),
          :ok <- alias_quota(room_id) do
@@ -81,6 +86,16 @@ defmodule SukhiMatrix.Client.Directory do
         {:error, :taken} -> error(409, "M_UNKNOWN", "Room alias #{name} already exists")
       end
     end
+  end
+
+  @doc "A name an application service holds alone is its own to give (`M_EXCLUSIVE`)."
+  @spec not_exclusive(Auth.t(), String.t() | nil) :: :ok | reply()
+  def not_exclusive(_who, nil), do: :ok
+
+  def not_exclusive(who, name) do
+    if AppService.alias_allowed?(who, name),
+      do: :ok,
+      else: error(400, "M_EXCLUSIVE", "That alias belongs to an application service")
   end
 
   defp alias_quota(room_id) do

@@ -45,6 +45,16 @@ end
 
 config :sukhi_matrix, oidc: oidc
 
+# Application services: a directory of registration files (*.json). Their tokens
+# may come from MATRIX_APPSERVICE_<ID>_AS_TOKEN / _HS_TOKEN or `as_token_file`
+# (docs/MIGRATION.md, "Application services").
+config :sukhi_matrix, appservice_dir: System.get_env("MATRIX_APPSERVICE_DIR")
+
+# Development only: let a registration's url be http.
+if config_env() == :dev and System.get_env("MATRIX_ALLOW_HTTP_APPSERVICE") == "1" do
+  config :sukhi_matrix, allow_http_appservice: true
+end
+
 # Where the API listens, behind a proxy that holds TLS.
 if config_env() != :test do
   config :sukhi_matrix, http_port: String.to_integer(System.get_env("PORT") || "4000")

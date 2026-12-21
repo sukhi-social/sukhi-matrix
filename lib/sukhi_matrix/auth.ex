@@ -28,18 +28,33 @@ defmodule SukhiMatrix.Auth do
   @device "urn:matrix:client:device:"
 
   @enforce_keys [:user_id, :device_id, :sub]
-  defstruct [:user_id, :device_id, :sub]
+  defstruct [:user_id, :device_id, :sub, appservice: nil]
 
-  @type t :: %__MODULE__{user_id: String.t(), device_id: String.t(), sub: String.t()}
+  # `appservice`: the ID of the application service acting as this user, or nil
+  @type t :: %__MODULE__{
+          user_id: String.t(),
+          device_id: String.t(),
+          sub: String.t(),
+          appservice: String.t() | nil
+        }
   @type error :: {:error, pos_integer(), map()}
 
   @spec authenticate(Plug.Conn.t()) :: {:ok, t()} | error()
   def authenticate(%Plug.Conn{} = conn) do
+    # an application service's token is its own, and never goes to sukhi
+    case SukhiMatrix.AppService.authenticate(conn) do
+      :none -> authenticate_user(conn)
+      other -> other
+    end
+  end
+
+  defp authenticate_user(conn) do
     with {:ok, token} <- bearer(conn),
          {:ok, claims} <- introspect(token),
          {:ok, sub, username} <- user(claims),
          {:ok, device_id} <- device(claims),
          {:ok, user_id} <- user_id(username),
+         :ok <- not_exclusive(user_id),
          :ok <- bind(sub, username) do
       {:ok, %__MODULE__{user_id: user_id, device_id: device_id, sub: sub}}
     end
@@ -112,6 +127,13 @@ defmodule SukhiMatrix.Auth do
       nil -> error(403, "M_FORBIDDEN", "This account's name cannot be a Matrix ID")
       id -> {:ok, id}
     end
+  end
+
+  # a name an application service holds is not for a sukhi account to sign in as
+  defp not_exclusive(user_id) do
+    if SukhiMatrix.AppService.exclusive_user?(user_id),
+      do: error(403, "M_EXCLUSIVE", "This Matrix ID belongs to an application service"),
+      else: :ok
   end
 
   defp bind(sub, localpart) do

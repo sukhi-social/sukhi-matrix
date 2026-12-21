@@ -6,6 +6,9 @@ defmodule SukhiMatrix.Application do
 
   @impl true
   def start(_type, _args) do
+    # a registration that is wrong stops the start
+    :ok = SukhiMatrix.AppService.load!()
+
     sara = if SukhiMatrix.Rules.Sara.bin(), do: [SukhiMatrix.Rules.Sara], else: []
 
     # no port in tests: they call the plugs themselves
