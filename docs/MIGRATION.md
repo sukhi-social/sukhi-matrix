@@ -127,6 +127,34 @@ Undecided (from the memo, left as it is):
 - where the screen is made; how far the standard parts go;
 - how loka chooses a title.
 
+## Threads for standard clients
+Code: `lib/sukhi_matrix/relations.ex` (bundling), `client/relations.ex` (the endpoints), `store/filters.ex`, `Client.sync` (`unread_thread_notifications`). Written against the Client-Server API of spec.matrix.org (Relationships, Threading, Event replacements, Receipts). This is what Element and the like need to show a topic (`docs`, "Topics") as a thread.
+
+Done:
+- **Bundled aggregations** in `unsigned["m.relations"]` of the parent, for `/messages` (stream and history pages) and `/sync` timelines, `/relations` and `/threads` (`/event` and `/context` are not served at all yet):
+  - `m.thread`: `latest_event` (the newest visible reply, with its own `m.replace`), `count`, `current_user_participated` (the root's sender or any reply's sender);
+  - `m.replace`: the newest valid edit as a whole event (same sender and type, not a state event, the original not an edit, `m.new_content` present unless `m.room.encrypted`; newest by `origin_server_ts`, then larger `event_id`). The original's content is **not** replaced (the current spec says so). Not bundled with a redacted original;
+  - `m.reference`: `chunk` of `{event_id}` (at most 100).
+  `m.annotation` is **not** bundled: the spec says the server does not aggregate it; reactions are read from `/relations/{eventId}/m.annotation`. Only what the reader may see counts (`History.visible`); a redacted reply or edit has lost its relation and drops out; a redacted root keeps its thread (and is listed by `/threads`). Replies from other servers are the same as ours (the index is on the stored events).
+- `GET /_matrix/client/v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`: `dir` (default `b`), `from`, `to`, `limit` (50, at most 100), `recurse` (three levels, `recursion_depth: 3` when asked). `next_batch` while there is more, `prev_batch` when `from` was given. Tokens are stream places (UUIDs, as `/sync` and `/messages` give), not the `d<depth>` ones of old history (400). 403 for a room one is not joined to, 404 for a parent that is not there or not visible.
+- `GET /_matrix/client/v1/rooms/{roomId}/threads` (`include=all|participated`, `from`, `limit`): the roots, the thread written in most recently first; each has its `m.thread` bundled. Pages skip what the reader may not see.
+- **Receipts** already took `thread_id` (`main`, a thread root's event ID, or none for unthreaded) and stored them apart; it is checked that the root is in the room. A thread's read position is the later of its own receipt and an unthreaded one (an unthreaded receipt covers every thread); `m.read.private` counts for the reader (and is shown to no one else). The topic's `unread` now uses this too.
+- **`/sync` `unread_thread_notifications`**: when a room filter (`room.timeline`, `state`, `ephemeral` or `account_data`) has `unread_thread_notifications: true`, each joined room has `unread_thread_notifications` by thread root with `notification_count` and `highlight_count`; threads with none are left out, and so is the object. The filter can be inline JSON in `?filter=` or a posted one: `POST /user/{userId}/filter` now keeps the filter (`matrix_filters`, at most 100 a user, 16 KB each; the same filter gives the same ID) and `GET` returns it. No other part of a filter is applied.
+- The index of events by the event they relate to (`m.relates_to.event_id`, any type) is in migration `20261224000001`.
+
+Differences from the spec, and not done:
+| Part | Note |
+|---|---|
+| `notification_count` is not by push rules | every message of another user in the thread after the reader's read position counts; `highlight_count` is always 0. The rooms' own `unread_notifications` are still empty (push rules are not evaluated anywhere yet), so with the filter on they are not "main timeline only" either |
+| `/event/{eventId}`, `/context/{eventId}`, `POST /search` | not served, so no aggregation there |
+| bundling only on `/messages`, `/sync` timelines, `/relations`, `/threads` | `/sync`'s `limited: false` timelines are bundled too (more than the spec asks) |
+| ignored users | there is no ignore list, so none is left out |
+| aggregations are read as light rows of the parents' related events (an index lookup, at most 5000 per level) | past tens of thousands of replies to one event, keep the count and the newest in an index (as for topics) |
+| `m.annotation` | not bundled (spec); `/relations` has them |
+| `from` / `to` tokens of `/relations` are stream places, not topological | the room's stream order is the order here as in `/messages` |
+| `m.replace` for an encrypted original | accepted without looking at `m.new_content` (it is inside the ciphertext) |
+| `/threads` for a root sent by an ignored user | n/a |
+
 ## Before virtual servers
 What assumes one server name today:
 - `SukhiMatrix.server_name/0`, `user_id/1`, `local_user?/1`, `federation_address/0`, `client_base_url/0` (and `Client.Directory`, `Profile`, `Media` using them); `Federation.Self` wraps `local_user?/1` and `default/0`.

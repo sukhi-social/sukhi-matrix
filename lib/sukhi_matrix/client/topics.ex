@@ -9,8 +9,8 @@ defmodule SukhiMatrix.Client.Topics do
   (`SukhiMatrix.History`, as `/messages`): its count, senders and last
   message are those of the messages visible to them, and a topic none of
   whose messages they may read is not shown. `unread` is how many of those
-  came after the reader's `m.read` or `m.read.private` receipt (the later) for the room, not counting their own (the room's, not the
-  topic's: there is no read position for a topic). Topics are newest message
+  came after the reader's `m.read` or `m.read.private` receipt (the later) for the topic (its thread's receipt, or the room's, the later), not
+  counting their own. Topics are newest message
   first; `next_batch` is the stream position to pass as `from`.
 
   Only for a room one is joined to (403), and not an encrypted one (400): the
@@ -31,7 +31,7 @@ defmodule SukhiMatrix.Client.Topics do
     with :ok <- usable(who, room_id),
          {:ok, limit} <- limit(query["limit"]),
          {:ok, from} <- from(query["from"]) do
-      read = Receipts.read_at(room_id, who.user_id)
+      read = Receipts.positions(room_id, who.user_id)
       {topics, next} = collect(who, room_id, read, from, limit, [])
       body = %{"topics" => Enum.map(topics, &elem(&1, 0))}
       {200, if(next, do: Map.put(body, "next_batch", next), else: body)}
@@ -42,7 +42,7 @@ defmodule SukhiMatrix.Client.Topics do
   @spec get(Auth.t(), String.t(), String.t()) :: reply()
   def get(%Auth{} = who, room_id, root) do
     with :ok <- usable(who, room_id) do
-      read = Receipts.read_at(room_id, who.user_id)
+      read = Receipts.positions(room_id, who.user_id)
 
       with %Topics.Row{} = row <- Topics.row(room_id, root),
            [{topic, _}] <- shown(who, room_id, read, [row]) do
@@ -97,11 +97,13 @@ defmodule SukhiMatrix.Client.Topics do
          "last_sender" => last.sender,
          "message_count" => length(seen),
          "senders" => seen |> Enum.map(& &1.sender) |> Enum.uniq() |> length(),
-         "unread" =>
-           Enum.count(seen, &(&1.sender != who.user_id and (read == nil or &1.id > read)))
+         "unread" => unread(seen, who, Receipts.position(read, row.root_event_id))
        }, row}
     end
   end
+
+  defp unread(seen, who, read),
+    do: Enum.count(seen, &(&1.sender != who.user_id and (read == nil or &1.id > read)))
 
   defp usable(%Auth{user_id: user}, room_id) do
     case Room.state(room_id) do

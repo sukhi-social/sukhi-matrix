@@ -324,7 +324,7 @@ defmodule SukhiMatrix.ClientTest do
   test "filters belong to their user" do
     assert {200, %{"filter_id" => _}} = Client.put_filter(@alice, @alice.user_id)
     assert {403, _} = Client.put_filter(@alice, @bob.user_id)
-    assert {403, _} = Client.get_filter(@alice, @bob.user_id)
+    assert {403, _} = Client.get_filter(@alice, @bob.user_id, "1")
   end
 
   test "capabilities list the room versions this server makes" do

@@ -28,19 +28,30 @@ defmodule SukhiMatrix.Store.Receipts do
     do: Repo.all(from r in Receipt, where: r.room_id in ^room_ids and r.stream > ^since)
 
   @doc """
-  How far `user_id` has read the whole room (`m.read` or `m.read.private`,
-  whichever is later; not in a thread): the record ID of the event, or nil.
-  Only for the user's own use: a private receipt is shown to no one else.
+  How far `user_id` has read in a room, by thread: `%{thread_id => record ID of
+  the event}`, `m.read` or `m.read.private`, whichever is later. `""` is the
+  whole room (unthreaded), `"main"` the room's main timeline, an event ID a
+  thread. For the user's own use only: a private receipt is shown to no one.
   """
-  @spec read_at(String.t(), String.t()) :: String.t() | nil
-  def read_at(room_id, user_id) do
-    Repo.one(
+  @spec positions(String.t(), String.t()) :: %{String.t() => String.t()}
+  def positions(room_id, user_id) do
+    Repo.all(
       from r in Receipt,
         where:
           r.room_id == ^room_id and r.user_id == ^user_id and
-            r.receipt_type in ["m.read", "m.read.private"] and r.thread_id == "",
-        select: max(r.event_at)
+            r.receipt_type in ["m.read", "m.read.private"],
+        select: {r.thread_id, r.event_at}
     )
+    |> Enum.reduce(%{}, fn {thread, at}, acc -> Map.update(acc, thread, at, &max(&1, at)) end)
+  end
+
+  @doc """
+  How far the user has read a thread: what they read of it, or of the whole
+  room (an unthreaded receipt covers every thread), the later. Nil if none.
+  """
+  @spec position(%{String.t() => String.t()}, String.t()) :: String.t() | nil
+  def position(positions, thread) do
+    [positions[""], positions[thread]] |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end)
   end
 
   @doc """

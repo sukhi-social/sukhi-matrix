@@ -24,7 +24,9 @@ defmodule SukhiMatrix.Limits do
     one_time_keys_per_device: 1_000,
     fallback_algorithms_per_device: 10,
     # a device's keys, or a cross-signing key
-    key_bytes: 65_536
+    key_bytes: 65_536,
+    # a filter a client posts
+    filter_bytes: 16_384
   }
 
   @spec get(atom()) :: pos_integer()
