@@ -30,5 +30,10 @@ defmodule SukhiMatrix.Accounts do
     end
   end
 
+  @doc "Does a sukhi account hold this localpart?"
+  @spec localpart_taken?(String.t()) :: boolean()
+  def localpart_taken?(localpart),
+    do: Repo.exists?(from a in Account, where: a.localpart == ^localpart)
+
   defp find(sub), do: Repo.one(from a in Account, where: a.sub == ^sub, select: a.localpart)
 end

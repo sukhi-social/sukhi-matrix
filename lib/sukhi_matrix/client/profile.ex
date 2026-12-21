@@ -14,7 +14,7 @@ defmodule SukhiMatrix.Client.Profile do
   else is not found. A suspended or deleted account has none either.
   """
 
-  alias SukhiMatrix.Auth
+  alias SukhiMatrix.{AppService, Auth}
   alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Media
 
@@ -25,6 +25,8 @@ defmodule SukhiMatrix.Client.Profile do
   @doc "`GET /profile/{userId}`, or one field of it (`displayname`, `avatar_url`)."
   @spec get(Auth.t(), String.t(), String.t() | nil) :: reply()
   def get(%Auth{}, user_id, which \\ nil) do
+    _ = if SukhiMatrix.local_user?(user_id), do: AppService.ensure_user(user_id)
+
     case {profile_of(user_id), which} do
       {{:error, :not_found}, _} -> error(404, "M_NOT_FOUND", "No such user here")
       {{:error, _}, _} -> error(503, "M_UNKNOWN", "Profiles cannot be read right now")
@@ -34,12 +36,29 @@ defmodule SukhiMatrix.Client.Profile do
     end
   end
 
-  @doc "`PUT /profile/{userId}/{field}`: the name is changed in sukhi, not here."
-  @spec put(Auth.t(), String.t(), String.t()) :: reply()
-  def put(%Auth{user_id: user_id}, user_id, _field),
+  @doc """
+  `PUT /profile/{userId}/{field}`: the name is changed in sukhi, not here. An
+  application service's user has no sukhi account: its service sets it.
+  """
+  @spec put(Auth.t(), String.t(), String.t(), map()) :: reply()
+  def put(who, user_id, field, body \\ %{})
+
+  def put(%Auth{user_id: user_id, appservice: service}, user_id, field, body)
+      when is_binary(service) and field in @fields do
+    case body[field] do
+      value when is_binary(value) and byte_size(value) <= 1024 ->
+        :ok = AppService.Users.put_profile(user_id, field, value)
+        {200, %{}}
+
+      _ ->
+        error(400, "M_BAD_JSON", "#{field} must be a string")
+    end
+  end
+
+  def put(%Auth{user_id: user_id}, user_id, _field, _body),
     do: error(403, "M_FORBIDDEN", "Change your name and picture in sukhi's own settings")
 
-  def put(%Auth{}, _user_id, _field), do: error(403, "M_FORBIDDEN", "Not your profile")
+  def put(%Auth{}, _user_id, _field, _body), do: error(403, "M_FORBIDDEN", "Not your profile")
 
   # a user of another server is asked of that server
   defp profile_of(user_id) do
@@ -59,6 +78,13 @@ defmodule SukhiMatrix.Client.Profile do
   @doc "What a local user's profile holds. Only what has a value is in it."
   @spec profile(String.t()) :: {:ok, map()} | {:error, :not_found | term()}
   def profile(user_id) do
+    case AppService.Users.profile(user_id) do
+      nil -> sukhi_profile(user_id)
+      profile -> {:ok, profile}
+    end
+  end
+
+  defp sukhi_profile(user_id) do
     with true <- SukhiMatrix.local_user?(user_id),
          "@" <> rest <- user_id,
          [username, _server] <- String.split(rest, ":", parts: 2),

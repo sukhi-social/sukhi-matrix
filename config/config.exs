@@ -5,7 +5,7 @@ config :sukhi_matrix, ecto_repos: [SukhiMatrix.Repo]
 
 config :sukhi_matrix, Oban,
   repo: SukhiMatrix.Repo,
-  queues: [federation: 10],
+  queues: [federation: 10, appservice: 5],
   plugins: [{Oban.Plugins.Cron, crontab: [{"17 * * * *", SukhiMatrix.Federation.Trim}]}]
 
 if config_env() == :test do
@@ -17,4 +17,5 @@ if config_env() == :test do
   config :sukhi_matrix, federation_req_options: [plug: {Req.Test, SukhiMatrix.Federation}]
   config :sukhi_matrix, federation_allow_private: true
   config :sukhi_matrix, req_options: [plug: {Req.Test, SukhiMatrix.Auth}]
+  config :sukhi_matrix, appservice_req_options: [plug: {Req.Test, SukhiMatrix.AppService}]
 end

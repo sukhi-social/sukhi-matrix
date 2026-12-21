@@ -114,7 +114,8 @@ defmodule SukhiMatrix.Client do
          :ok <- string_or_nil(body["name"], "name"),
          :ok <- string_or_nil(body["topic"], "topic"),
          :ok <- string_or_nil(body["room_version"], "room_version"),
-         {:ok, room_alias} <- Directory.new_alias(body["room_alias_name"]) do
+         {:ok, room_alias} <- Directory.new_alias(body["room_alias_name"]),
+         :ok <- Directory.not_exclusive(who, room_alias) do
       opts = [
         version: body["room_version"] || Events.default_version(),
         preset: preset(body),
@@ -258,6 +259,9 @@ defmodule SukhiMatrix.Client do
   def invite(%Auth{} = who, room_id, %{"user_id" => "@" <> _ = target}) do
     cond do
       Self.local_user?(target) ->
+        # a user of an application service's that we do not know is asked of it
+        _ = SukhiMatrix.AppService.ensure_user(target)
+
         with {:ok, _} <- submit(room_id, member(who, target, "invite")), do: {200, %{}}
 
       # a name of ours that no account can have

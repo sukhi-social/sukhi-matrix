@@ -205,6 +205,15 @@ defmodule SukhiMatrix.Plug do
   defp client(["v1", "auth_metadata"]), do: get(fn _, _ -> Client.auth_metadata() end)
 
   defp client(["v3", "login"]), do: get(fn _, _ -> Client.login_flows() end)
+
+  # no token of sukhi's: accounts are made there; an application service's `as_token` makes its own
+  defp client(["v3", "register"]),
+    do:
+      {:public, %{"POST" => fn conn, _ -> SukhiMatrix.AppService.register(conn, body(conn)) end}}
+
+  defp client(["v1", "appservice", id, "ping"]),
+    do: {:user, %{"POST" => fn conn, who -> SukhiMatrix.AppService.ping(who, id, body(conn)) end}}
+
   defp client(["v3" | rest]), do: user(rest)
   defp client(["v1", "media" | rest]), do: media(rest)
   defp client(_), do: nil
@@ -267,7 +276,7 @@ defmodule SukhiMatrix.Plug do
     {:user,
      %{
        "GET" => fn _, who -> Profile.get(who, user_id, field) end,
-       "PUT" => fn _, who -> Profile.put(who, user_id, field) end
+       "PUT" => fn conn, who -> Profile.put(who, user_id, field, body(conn)) end
      }}
   end
 

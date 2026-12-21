@@ -338,7 +338,9 @@ defmodule SukhiMatrix.Room do
              txn: txn[pdu["event_id"]],
              state: if(is_binary(pdu["state_key"]), do: state),
              extremities: [pdu["event_id"]],
-             also: SukhiMatrix.Federation.Outbox.plan(st.room_id, pdu, state, [])
+             also:
+               SukhiMatrix.Federation.Outbox.plan(st.room_id, pdu, state, []) ++
+                 SukhiMatrix.AppService.Outbox.plan(st.room_id, pdu, state)
            ) do
       st = redact(%{st | extremities: [pdu], state: state, group: group}, pdu)
       Wake.ring(listeners(st.state, pdu))

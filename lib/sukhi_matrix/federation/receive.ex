@@ -23,6 +23,7 @@ defmodule SukhiMatrix.Federation.Receive do
   https://spec.matrix.org/v1.16/server-server-api/#checks-performed-on-receipt-of-a-pdu
   """
 
+  alias SukhiMatrix.AppService
   alias SukhiMatrix.Federation.{Check, Client, Outbox, Self, StateRes}
   alias SukhiMatrix.{Room, Rules, Store, Wake}
   alias SukhiMatrix.Room.Events
@@ -337,7 +338,7 @@ defmodule SukhiMatrix.Federation.Receive do
              group: group,
              state: if(changed?(st.state, current), do: current),
              extremities: Enum.map(extremities, & &1["event_id"]),
-             also: relay(st, pdu, current)
+             also: relay(st, pdu, current) ++ AppService.Outbox.plan(st.room_id, pdu, current)
            ) do
       st = Room.redact(%{st | extremities: extremities, state: current, group: nil}, pdu)
       st = if length(extremities) == 1, do: %{st | group: group}, else: st

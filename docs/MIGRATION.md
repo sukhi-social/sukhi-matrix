@@ -72,6 +72,35 @@ Not done (federation):
 | room versions 1 and 2 | refused |
 | a rate limit on our incoming `/send` | the proxy's, as for clients |
 
+## Application services (loka)
+Code: `lib/sukhi_matrix/appservice.ex` and `appservice/`. loka is an application service; the bridges to outside services are loka's. sukhi-matrix has only the Application Service API's door. loka runs under another user's rootless Podman with no shared network, so both ways are over public https with the two tokens: loka to us at `https://<server>/_matrix/...` with `as_token`; us to loka at the registration's `url` with `hs_token` (`Authorization: Bearer`).
+
+Done:
+- **Registrations**: every `*.json` in `MATRIX_APPSERVICE_DIR`, read at start (a wrong one stops the start): `id`, `url`, `as_token`, `hs_token`, `sender_localpart`, `namespaces.{users,aliases,rooms}[{exclusive, regex}]`, and `server_name` (default ours; must be one `Federation.Self` answers to, so virtual servers can each have registrations). Several are allowed; ids and tokens must be unique; tokens at least 32 characters and different from each other; a namespace regex is matched against the whole ID. `url` must be https (null: nothing is sent to it); `:allow_http_appservice` (dev only, set by `MATRIX_ALLOW_HTTP_APPSERVICE=1` in `:dev`) lets it be http. Secrets stay out of the file if wanted: `MATRIX_APPSERVICE_<ID>_AS_TOKEN` / `_HS_TOKEN` (id in capitals, other characters `_`), else `as_token_file` / `hs_token_file` (a path relative to the directory, e.g. `/run/secrets/...`), else the field. `inspect/1` of a registration does not show the tokens, and none is logged.
+- **In**: `SukhiMatrix.Auth.authenticate/1` asks `AppService.authenticate/1` first. An `as_token` (`Authorization: Bearer` or `?access_token=`; compared in constant time against all) is never sent to sukhi's introspection; any other token goes there as before. `?user_id=` acts as that user: outside the service's `users` namespace is 403 `M_EXCLUSIVE`; in it but not registered is 403 `M_FORBIDDEN`; none is the `sender_localpart` user (made on first use). The caller is `%Auth{appservice: id, device_id: "appservice"}`, so every user endpoint (rooms, send, join, leave, invite, createRoom, profile, aliases) works as that user. `POST /register` with `m.login.application_service` makes a user in the namespace (`M_EXCLUSIVE`, `M_USER_IN_USE` if a sukhi account holds the name); nobody else can register here. Only `user_id` is answered (no token, no device: always `inhibit_login`). `PUT /profile/{user}/displayname|avatar_url` works for the service's own user (stored in `matrix_appservice_users`).
+- **Exclusive names**: a sukhi account cannot sign in as a user in an exclusive user namespace or as a `sender_localpart` (403 `M_EXCLUSIVE`); nobody but the service makes an alias in an exclusive alias namespace (400 `M_EXCLUSIVE`, `createRoom` and `PUT /directory/room`).
+- **Out**: an event goes to a service when its sender or the user of a member event is in the `users` namespace, a user of the namespace is joined or invited in the room, the room ID is in `rooms`, or a room alias (the alias table or `m.room.canonical_alias`) is in `aliases`. Rows are in `matrix_appservice_outbox`, written in the same transaction as the event (like the federation outbox; `Room.make` and `Federation.Receive`). One Oban job per service (queue `appservice`) sends in order, up to 100 events a `PUT {url}/_matrix/app/v1/transactions/{txnId}`, hs_token as bearer; the txnId is a hash of the batch and a batch not taken is sent again as it was. Anything but 200 is a failure: recorded in `attempts` / `last_error` and a log line (status only), retried 30 s doubling to 6 h, 20 tries; then what waits is dropped and logged. Events are client format (`Client.client_event/1`).
+- **Asking**: `GET {url}/_matrix/app/v1/users/{userId}` for a user of its namespace we do not know (on profile reads and local invites), `GET .../rooms/{alias}` for an alias (on `GET /directory/room` and join by alias); 200 is believed only if the service then made it (registered the user, made the alias). `POST /_matrix/client/v1/appservice/{id}/ping` calls `POST {url}/_matrix/app/v1/ping`.
+- **Calls out**: only to a registration's `url`, https only, no redirects, 5 s to connect and 15 s to answer; no private-address check (a registration is our own configuration; no other path adds a url).
+
+Not done / undecided:
+| Part | Note |
+|---|---|
+| YAML registration files | only JSON (YAML has no dependency here; `yq -o=json` converts) |
+| ephemeral events, to-device messages and device lists in transactions; `/thirdparty/*`; `protocols` | not sent / not served |
+| a service's event is sent when the *room* is stored here: events that other paths store without `Room.make` / `Receive.add` (`Server.invite`, `send_join` state) are not yet handed over | decide whether an invite from another server of a service's user should be |
+| the regex is anchored at both ends | Synapse anchors only at the start; a registration written for it may need `.*` |
+| a service's user acting on `/keys/*`, `/sendToDevice`, `/sync` | the device is the fixed `appservice`; not designed |
+| `?user_id` for a user of another server name, `M_EXCLUSIVE` on joining by alias, `/register/available`, `rate_limited` | |
+| exclusive namespaces of two registrations overlapping | not checked |
+| the events dropped after 20 failures (about three days) | choose to keep them instead |
+| a service must register its users before `?user_id` (as Synapse); only the sender is made on first use | spec's wording is looser |
+
+What infra needs:
+- A directory of registration JSON (`MATRIX_APPSERVICE_DIR`, read-only, e.g. `/etc/sukhi-matrix/appservices`) holding `loka.json` without the tokens, and the tokens as podman secrets: environment `MATRIX_APPSERVICE_LOKA_AS_TOKEN` and `MATRIX_APPSERVICE_LOKA_HS_TOKEN` (`--secret name,type=env,target=...`), or files and `as_token_file` / `hs_token_file`. The same two values go to loka (its registration file there). Make them at least 32 random characters.
+- `url` is loka's public https URL. nginx in front of loka must pass `/_matrix/app/` (`/_matrix/app/v1/transactions/`, `/users/`, `/rooms/`, `/ping`) through to loka, and loka must accept the hs_token only.
+- nginx in front of sukhi-matrix already passes `/_matrix/client/`; `/register` and `/appservice/{id}/ping` are under it.
+
 ## Before virtual servers
 What assumes one server name today:
 - `SukhiMatrix.server_name/0`, `user_id/1`, `local_user?/1`, `federation_address/0`, `client_base_url/0` (and `Client.Directory`, `Profile`, `Media` using them); `Federation.Self` wraps `local_user?/1` and `default/0`.
