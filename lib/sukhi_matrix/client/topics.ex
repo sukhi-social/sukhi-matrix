@@ -9,7 +9,7 @@ defmodule SukhiMatrix.Client.Topics do
   (`SukhiMatrix.History`, as `/messages`): its count, senders and last
   message are those of the messages visible to them, and a topic none of
   whose messages they may read is not shown. `unread` is how many of those
-  came after the reader's `m.read` receipt for the room (the room's, not the
+  came after the reader's `m.read` receipt for the room, not counting their own (the room's, not the
   topic's: there is no read position for a topic). Topics are newest message
   first; `next_batch` is the stream position to pass as `from`.
 
@@ -97,7 +97,8 @@ defmodule SukhiMatrix.Client.Topics do
          "last_sender" => last.sender,
          "message_count" => length(seen),
          "senders" => seen |> Enum.map(& &1.sender) |> Enum.uniq() |> length(),
-         "unread" => Enum.count(seen, &(read == nil or &1.id > read))
+         "unread" =>
+           Enum.count(seen, &(&1.sender != who.user_id and (read == nil or &1.id > read)))
        }, row}
     end
   end

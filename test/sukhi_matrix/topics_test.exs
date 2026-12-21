@@ -393,6 +393,34 @@ defmodule SukhiMatrix.TopicsTest do
       assert Enum.all?(topics, &(&1["unread"] == 0))
     end
 
+    test "unread does not count the reader's own messages", %{room: room} do
+      join(room, @bob_id)
+      mine = start(room, "mine", @bob_id)
+      follow(room, mine, @bob_id)
+      mixed = start(room, "mixed", @bob_id)
+      follow(room, mixed, @alice_id)
+      before = follow(room, mixed, @alice_id)
+      follow(room, mixed, @bob_id)
+      last = follow(room, mixed, @alice_id)
+
+      unread = fn who ->
+        {200, %{"topics" => topics}} = list(who, room)
+        Map.new(topics, &{&1["topic"], &1["unread"]})
+      end
+
+      # no receipt: the others' messages only
+      assert unread.(@bob) == %{"mine" => 0, "mixed" => 3}
+      assert unread.(@alice) == %{"mine" => 2, "mixed" => 2}
+      assert {200, %{"unread" => 3}} = Api.get(@bob, room, mixed)
+
+      # a receipt in the middle: the others' messages after it
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read", before, %{})
+      assert unread.(@bob) == %{"mine" => 0, "mixed" => 1}
+
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read", last, %{})
+      assert unread.(@bob) == %{"mine" => 0, "mixed" => 0}
+    end
+
     test "only what the reader may see of a topic is shown", %{room: room} do
       state(room, "m.room.history_visibility", "", @alice_id, %{"history_visibility" => "joined"})
       hidden = start(room, "before bob")
