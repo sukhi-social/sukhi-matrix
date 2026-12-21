@@ -8,6 +8,7 @@ defmodule SukhiMatrix.Application do
   def start(_type, _args) do
     # a registration that is wrong stops the start
     :ok = SukhiMatrix.AppService.load!()
+    :ok = SukhiMatrix.Auth.Issuer.init_cache()
 
     sara = if SukhiMatrix.Rules.Sara.bin(), do: [SukhiMatrix.Rules.Sara], else: []
 

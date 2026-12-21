@@ -51,6 +51,41 @@ defmodule SukhiMatrix.AuthTest do
     assert {:ok, _} = call()
   end
 
+  test "an answer is kept for a while: a burst is one question to sukhi" do
+    Application.put_env(:sukhi_matrix, :introspection_ttl_ms, 60_000)
+    Issuer.forget_tokens()
+
+    on_exit(fn ->
+      Application.put_env(:sukhi_matrix, :introspection_ttl_ms, 0)
+      Issuer.forget_tokens()
+    end)
+
+    me = self()
+
+    Req.Test.stub(Auth, fn
+      %{request_path: "/.well-known/oauth-authorization-server"} = conn ->
+        Req.Test.json(conn, %{
+          "issuer" => @issuer,
+          "introspection_endpoint" => @issuer <> "oauth/introspect"
+        })
+
+      %{request_path: "/oauth/introspect"} = conn ->
+        send(me, :asked)
+        Req.Test.json(conn, @claims)
+    end)
+
+    assert {:ok, _} = call("kept")
+    assert {:ok, _} = call("kept")
+    assert {:ok, _} = call("kept")
+    assert_received :asked
+    refute_received :asked
+
+    # a device signed out: nothing is believed from before
+    Issuer.forget_tokens()
+    assert {:ok, _} = call("kept")
+    assert_received :asked
+  end
+
   test "no token, and an inactive one" do
     assert {:error, 401, %{"errcode" => "M_MISSING_TOKEN"}} = Auth.authenticate(conn(:get, "/"))
 

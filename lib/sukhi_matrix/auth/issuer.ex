@@ -28,9 +28,63 @@ defmodule SukhiMatrix.Auth.Issuer do
     :ok
   end
 
-  @doc "Ask sukhi about an access token. The answer is its introspection body."
+  @table :sukhi_matrix_introspection
+  @max_cached 10_000
+
+  @doc "Make the table of kept introspection answers. Once, at start."
+  @spec init_cache() :: :ok
+  def init_cache do
+    :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
+    :ok
+  end
+
+  @doc "Forget every kept answer (a device was signed out)."
+  @spec forget_tokens() :: :ok
+  def forget_tokens do
+    if :ets.whereis(@table) != :undefined, do: :ets.delete_all_objects(@table)
+    :ok
+  end
+
+  @doc """
+  Ask sukhi about an access token. The answer is its introspection body.
+
+  An answer, active or not, is kept for `:introspection_ttl_ms` (default 10
+  seconds; 0 keeps nothing), so a client's burst of requests, or a flood of
+  made-up tokens, is one question to sukhi rather than many. Only answers are
+  kept, never failures. A token revoked at sukhi may work that long more.
+  """
   @spec introspect(String.t()) :: {:ok, map()} | {:error, term()}
   def introspect(token) do
+    ttl = Application.get_env(:sukhi_matrix, :introspection_ttl_ms, 10_000)
+    key = :crypto.hash(:sha256, token)
+
+    case ttl > 0 and cached(key) do
+      {:ok, body} ->
+        {:ok, body}
+
+      _ ->
+        with {:ok, body} <- ask(token) do
+          if ttl > 0, do: keep(key, body, ttl)
+          {:ok, body}
+        end
+    end
+  end
+
+  defp cached(key) do
+    with [{^key, until, body}] <- :ets.lookup(@table, key),
+         true <- until > System.monotonic_time(:millisecond) do
+      {:ok, body}
+    else
+      _ -> false
+    end
+  end
+
+  defp keep(key, body, ttl) do
+    if :ets.info(@table, :size) >= @max_cached, do: :ets.delete_all_objects(@table)
+    :ets.insert(@table, {key, System.monotonic_time(:millisecond) + ttl, body})
+  end
+
+  defp ask(token) do
     with {:ok, %{"introspection_endpoint" => url}} <- metadata() do
       auth = {:basic, config(:client_id) <> ":" <> config(:client_secret)}
 

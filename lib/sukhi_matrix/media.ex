@@ -37,26 +37,40 @@ defmodule SukhiMatrix.Media do
     bytes = Scrub.scrub(bytes)
     media_id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
-    # bytes first: a record always has its file
-    with :ok <- room_for(user_id, byte_size(bytes)),
-         :ok <- Storage.put(media_id, bytes) do
-      attrs = %{
-        media_id: media_id,
-        user_id: user_id,
-        content_type: type,
-        filename: filename(filename),
-        size: byte_size(bytes),
-        source_url: source_url
-      }
+    # One at a time per user, so uploads at once cannot each pass the quota.
+    # Bytes first: a record always has its file.
+    result =
+      Repo.transaction(fn ->
+        Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", ["media:" <> user_id])
 
-      case Repo.insert(Schema.Media.changeset(%Schema.Media{}, attrs)) do
-        {:ok, _} -> {:ok, media_id}
-        {:error, changeset} -> {:error, changeset}
-      end
+        with :ok <- room_for(user_id, byte_size(bytes)),
+             :ok <- Storage.put(media_id, bytes),
+             {:ok, _} <- insert(media_id, user_id, type, filename, bytes, source_url) do
+          media_id
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    case result do
+      {:ok, media_id} -> {:ok, media_id}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  # Uploads at once may each pass, and go over by that much.
+  defp insert(media_id, user_id, type, filename, bytes, source_url) do
+    attrs = %{
+      media_id: media_id,
+      user_id: user_id,
+      content_type: type,
+      filename: filename(filename),
+      size: byte_size(bytes),
+      source_url: source_url
+    }
+
+    Repo.insert(Schema.Media.changeset(%Schema.Media{}, attrs))
+  end
+
   defp room_for(user_id, size) do
     used =
       Repo.aggregate(from(m in Schema.Media, where: m.user_id == ^user_id), :sum, :size) || 0
