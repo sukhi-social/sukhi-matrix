@@ -20,7 +20,7 @@ History was not carried over (no git-filter-repo); see sukhi-fedi PRs #238, #239
 | `hackney ~> 4.9` vs `polyjuice_server` `hackney ~> 1.12` | conflict goes away |
 
 ## Steps
-1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. ~~OIDC auth~~ (sukhi-matrix side; sukhi's side is in step 6 and not started). 4. Client API: core done (below); devices and settings left. 5. Federation + pull.
+1. ~~mix project + Repo + CI.~~ 2. ~~Port store/rules/pdu/keys.~~ 3. ~~OIDC auth~~ (sukhi-matrix side; sukhi's side is in step 6 and not started). 4. Client API: core done (below); devices and settings left. 5. Federation (below): signing and keys, Server-Server API, receiving and sending events, joins, invites, remote names; pull is begun (`Backfill`).
 6. In sukhi-fedi: remove `:matrix` addon, add OIDC provider, route `/_matrix/*` to sukhi-matrix. 7. Archive tacchaka-matrix with a pointer here.
 
 ## Step 2 notes
@@ -45,5 +45,46 @@ Not served yet (404 `M_UNRECOGNIZED`):
 | devices | sukhi API to list and sign out a user's sessions |
 | approving a cross-signing reset | API that sukhi's settings page calls (`AccountManagement.approve_reset/1`). Until then the first upload works, replacing keys does not |
 
+## Step 5 notes: federation
+Code is under `lib/sukhi_matrix/federation/`. A request from another server is `Auth` (X-Matrix, `RemoteKeys`) then `Server`; an event goes `Check` (ID, signature, hash) then, in the room's process, `Receive`; our events go out by `Outbox` and the Oban worker `Sender` (queue `federation`).
+
+- **Transport seam.** Every request to another server is signed and handed to `Federation.Transport` (`:federation_transport`): `Http` (well-known, 8448, no private addresses, no redirects) or `Loopback` (a function call into a handler registered for the destination; tests use it, and virtual servers in one process can). The receiving side verifies the signature the same way whatever carried the request. There is no "the other server is us" shortcut.
+- **Our own name.** Federation code takes `me` as an argument and gets it from `Federation.Self`; jobs carry `origin`. See "Before virtual servers" below.
+- **Graph.** `matrix_events.kind` is `timeline` (in the stream), `outlier` (only authorises others), `soft_failed`, or `history` (fetched later, not in the stream). `matrix_extremities` holds a room's forward extremities; our events follow all of them. `matrix_state_groups` holds the state after an event (`matrix_events.state_group`); a state event makes a whole new group (no deltas yet: big rooms pay in space). Rooms from before federation get a group for their newest event when their process starts; older events have none, so a server cannot ask for state at them.
+- **Receiving** (`Receive`): the room's rules against the state the event's own `auth_events` make, then against the state before it (prev events' state groups; resolved if there are several), then against the current state: failing the last only is `soft_failed`. An event that fails earlier is refused and not kept. Missing auth events: `GET /event`; missing prev events: `get_missing_events` (at most 20 events per incoming one). A content hash that does not match keeps the event redacted.
+- **State resolution** is the sara program (`MATRIX_SARA_BIN`, `Rules.Sara` as a Port). States that agree are not sent to it. If they do not agree and it is not running, the event is refused and a line is logged; nothing is guessed.
+- **Sending**: `matrix_outbox` holds one row per PDU or EDU and destination; our event and its rows (and the Oban job) are written in one transaction with the event itself. One job per `{origin, destination}` (unique while waiting) sends in order, up to 50 PDUs and 100 EDUs a transaction, up to 20 transactions a run; a batch that was not acknowledged is sent again as it was (same transaction ID). Retried on transport errors, 5xx, 429, 404, 408 with 30 s doubling to 6 h, 20 tries (about three days); then the rows are dropped. Another 4xx drops the batch; an `error` for one event is logged only. EDUs have a time to live (typing: 30 s) and are dropped when late. A server that joins through us is told of the others, and the others of its join, by us.
+- **EDUs** (`Federation.Edu`, `Federation.Keys`): taken in: `m.typing`, `m.receipt` (`m.read` only), `m.direct_to_device`, `m.device_list_update`, `m.signing_key_update`; each is checked to be about a user of the sending server, and typing and receipts for a room the user is joined to. Presence and other types are let go. Sent: typing and `m.read` receipts of our users to the servers of the room, to-device messages to remote users (one EDU a server), device list and cross-signing changes to the servers of those who share a room. `stream_id` is the time in ms and `prev_id` is always empty (no chain is kept).
+- **E2EE keys of remote users**: `/keys/query` and `/keys/claim` ask the user's server (`user/keys/query`, `user/keys/claim`) every time, concurrently, 10 s; a server that fails is in `failures`. What comes back is cut to that server's users and devices asked for; the device's self-signature is not checked by us (the client does). We answer `user/keys/query` (devices, master, self-signing; no user-signing, and no device display names) and `user/keys/claim`.
+- **Remote users in /sync**: their member events are state like any other; invites of ours from other servers carry `invite_room_state`. Aliases of other servers are resolved with `query/directory` (join by alias, `GET /directory/room/…`), profiles with `query/profile`.
+- **Pull**: `/messages` walks the stream, then (if the room's history is visible) `history` events by `d<depth>` tokens, and when that is short `Backfill.run/3` fetches events before our oldest from the room's servers and keeps them as `history`. `Trim` (Oban cron, hourly) drops `history` older than `history_days` (default 7), and, if `message_days` is set, old timeline messages that are not extremities or state.
+- **Gaps**: when `get_missing_events` does not reach the known events, `Receive` asks `/state` after the prev event (at most 5000 events, 5 gaps an event) and takes the state as the state group.
+
+Not done (federation):
+| Part | Needs |
+|---|---|
+| presence EDUs, `m.receipt` of `m.read.private`/threads other than data's `thread_id`, device list `prev_id` chains | not taken in / not sent; a server that missed an update learns on the next `keys/query` |
+| `send_join` v1, `omit_members`, restricted joins (`allow` is not checked, so they are refused unless invited), knocking, third party invites | |
+| rejected events are not kept | the spec keeps them for auth chain differences |
+| notary key queries, SRV records, well-known cache | `RemoteKeys` asks the server itself; `Http` reads well-known for every request |
+| `/publicRooms` of other servers, `GET /user/devices/{userId}` | |
+| cached remote device lists | every `/keys/query` asks the remote; `device_lists.changed` for remote users relies on their EDUs |
+| room versions 1 and 2 | refused |
+| a rate limit on our incoming `/send` | the proxy's, as for clients |
+
+## Before virtual servers
+What assumes one server name today:
+- `SukhiMatrix.server_name/0`, `user_id/1`, `local_user?/1`, `federation_address/0`, `client_base_url/0` (and `Client.Directory`, `Profile`, `Media` using them); `Federation.Self` wraps `local_user?/1` and `default/0`.
+- `Federation.Self.names/0`, `hosts?/1`, `signer/1`: choose by `Host`/destination. `Self.default/0` is used where a client's request has no better name (`Client.join`, `invite`, `Directory.resolve`, `Profile.get`).
+- `ServerKeys`: one current key, cached in one `persistent_term`; needs a key per name.
+- `Room.signer/0` and `Room.create/2` sign as the one name; `Room.submit/4` takes a signer, so only its default changes.
+- Room IDs of version 12 carry no server, so "which server is this room of" is by its members; version 11 and older, by `room_id`'s domain.
+- `matrix_remote_keys`, `matrix_rooms` etc. have no server column: two names in one database would share rooms. Decide whether a virtual server is a schema, a column, or a prefix.
+- The key fetch asks as `me`; there is no per-name rate limit or retry state.
+- Tests: `FakeServer` plays another server; two real instances in one test need the above.
+
 ## Open
-- Plan doc says drop typing; it is ported and on, as in sukhi-fedi #269. Decide.
+- Plan doc says drop typing; it is ported and on, as in sukhi-fedi #269. Decide. (Typing is sent to other servers as it is on.)
+- Should `soft_failed` events be sent to clients? They are not.
+- Where to keep rejected events, and for how long.
+- State groups as full copies or deltas, once a room has thousands of members.

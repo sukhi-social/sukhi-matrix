@@ -190,8 +190,9 @@ defmodule SukhiMatrix.ClientTest do
     end
   end
 
-  test "only users of this server can be invited, and room aliases are not served" do
-    assert {403, _} = Client.create_room(@alice, %{"invite" => ["@dave:elsewhere.example"]})
+  test "a server that does not answer cannot be invited, and room aliases are not served" do
+    # the room is made; the invite to the other server is asked and not kept
+    assert {200, _} = Client.create_room(@alice, %{"invite" => ["@dave:elsewhere.example"]})
 
     assert {400, %{"errcode" => "M_INVALID_PARAM"}} =
              Client.create_room(@alice, %{"invite" => "@bob:sukhi.social"})
@@ -200,7 +201,7 @@ defmodule SukhiMatrix.ClientTest do
              Client.create_room(@alice, %{"room_version" => "1"})
 
     room_id = room!(@alice)
-    assert {403, _} = Client.invite(@alice, room_id, %{"user_id" => "@dave:elsewhere.example"})
+    assert {502, _} = Client.invite(@alice, room_id, %{"user_id" => "@dave:elsewhere.example"})
     assert {404, %{"errcode" => "M_NOT_FOUND"}} = Client.join(@alice, "#tea:sukhi.social")
   end
 

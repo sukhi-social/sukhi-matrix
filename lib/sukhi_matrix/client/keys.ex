@@ -47,6 +47,8 @@ defmodule SukhiMatrix.Client.Keys do
 
   alias SukhiMatrix.{AccountManagement, Keys, Limits, Store, Wake}
   alias SukhiMatrix.Auth
+  alias SukhiMatrix.Federation.Keys, as: FedKeys
+  alias SukhiMatrix.Federation.{Outbox, Self}
   alias SukhiMatrix.Store.Keys, as: KeyStore
   alias SukhiMatrix.Store.Devices, as: DeviceStore
 
@@ -76,7 +78,11 @@ defmodule SukhiMatrix.Client.Keys do
       for {algorithm, key_id, key} <- fallback,
           do: :ok = KeyStore.put_fallback_key(who.user_id, who.device_id, algorithm, key_id, key)
 
-      if changed?, do: Wake.ring(sharing(who.user_id))
+      if changed? do
+        Wake.ring(sharing(who.user_id))
+        FedKeys.announce_device(who.user_id, who.device_id)
+      end
+
       {200, %{"one_time_key_counts" => counts(who)}}
     end
   end
@@ -207,17 +213,26 @@ defmodule SukhiMatrix.Client.Keys do
 
       cross = KeyStore.cross_signing_keys(local)
       mine = KeyStore.key_signatures(who.user_id, local)
+      asked = FedKeys.remote_query(Self.default(), Map.take(wanted, remote))
 
       {200,
        %{
-         "device_keys" => device_keys,
-         "master_keys" => cross_signing(cross, "master", &with_my_signatures(&1, &2, mine)),
-         "self_signing_keys" => cross_signing(cross, "self_signing", fn _user, key -> key end),
+         "device_keys" => Map.merge(asked["device_keys"], device_keys),
+         "master_keys" =>
+           Map.merge(
+             asked["master_keys"],
+             cross_signing(cross, "master", &with_my_signatures(&1, &2, mine))
+           ),
+         "self_signing_keys" =>
+           Map.merge(
+             asked["self_signing_keys"],
+             cross_signing(cross, "self_signing", fn _user, key -> key end)
+           ),
          "user_signing_keys" =>
            cross
            |> Enum.filter(&(&1.user_id == who.user_id))
            |> cross_signing("user_signing", fn _, k -> k end),
-         "failures" => failures(remote)
+         "failures" => asked["failures"]
        }}
     end
   end
@@ -290,7 +305,13 @@ defmodule SukhiMatrix.Client.Keys do
             end
 
           Wake.ring(for {user_id, devices} <- claimed, devices != %{}, do: user_id)
-          {200, %{"one_time_keys" => claimed, "failures" => failures(remote)}}
+          asked = FedKeys.remote_claim(Self.default(), Map.take(users, remote))
+
+          {200,
+           %{
+             "one_time_keys" => Map.merge(asked["one_time_keys"], claimed),
+             "failures" => asked["failures"]
+           }}
         else
           error(400, "M_BAD_JSON", "one_time_keys must map user IDs to devices and algorithms")
         end
@@ -304,16 +325,6 @@ defmodule SukhiMatrix.Client.Keys do
     do: Enum.all?(devices, fn {d, a} -> is_binary(d) and is_binary(a) end)
 
   defp device_algorithms?(_), do: false
-
-  # Another server's users, by server: not reachable until federation.
-  defp failures(remote_users) do
-    for user_id <- remote_users, into: %{} do
-      server = user_id |> String.split(":", parts: 2) |> Enum.at(1, user_id)
-
-      {server,
-       %{"errcode" => "M_UNRECOGNIZED", "error" => "This server does not reach other servers yet"}}
-    end
-  end
 
   # ── device list changes ─────────────────────────────────────────────────
 
@@ -388,15 +399,11 @@ defmodule SukhiMatrix.Client.Keys do
     :ok = KeyStore.forget_device(user_id, device_id)
     :ok = DeviceStore.forget(user_id, device_id)
     Wake.ring(sharing(user_id))
+    FedKeys.announce_gone(user_id, device_id)
     :ok
   end
 
-  # Who to ring when a user's keys change: whoever shares a room with them,
-  # and their own other devices.
-  defp sharing(user_id) do
-    rooms = Store.joined_rooms(user_id)
-    Enum.uniq([user_id | for({_, u} <- KeyStore.joined_members(rooms), do: u)])
-  end
+  defp sharing(user_id), do: FedKeys.sharing(user_id)
 
   # ── cross-signing ───────────────────────────────────────────────────────
 
@@ -426,7 +433,11 @@ defmodule SukhiMatrix.Client.Keys do
       for {usage, key} <- new,
           do: :ok = KeyStore.put_cross_signing_key(user_id, usage, Map.delete(key, "unsigned"))
 
-      if new != [], do: Wake.ring(sharing(user_id))
+      if new != [] do
+        Wake.ring(sharing(user_id))
+        FedKeys.announce_cross_signing(user_id)
+      end
+
       {200, %{}}
     end
   end
@@ -619,41 +630,73 @@ defmodule SukhiMatrix.Client.Keys do
       if KeyStore.to_device_sent?(who.user_id, txn) do
         {200, %{}}
       else
-        local =
-          for {user_id, devices} <- messages,
-              SukhiMatrix.local_user?(user_id),
-              do: {user_id, devices}
+        {local, remote} = Enum.split_with(messages, fn {u, _} -> SukhiMatrix.local_user?(u) end)
 
-        known =
-          KeyStore.device_keys(Enum.map(local, &elem(&1, 0)))
-          |> Enum.group_by(& &1.user_id, & &1.device_id)
-
-        rows =
-          for {user_id, devices} <- local,
-              {device_id, content} <- devices,
-              target <- targets(known[user_id] || [], device_id),
-              do: %{user_id: user_id, device_id: target, event_type: type, content: content}
-
-        cond do
-          not Enum.all?(rows, &Limits.fits?(&1.content, :to_device_bytes)) ->
-            error(413, "M_TOO_LARGE", "A message is too large")
-
-          length(rows) > @max_to_device ->
-            error(400, "M_LIMIT_EXCEEDED", "At most #{@max_to_device} messages at once")
-
-          true ->
-            case KeyStore.put_to_device(who.user_id, txn, rows) do
-              :ok -> :ok
-              {:error, _} -> raise "to-device messages not kept"
-            end
-
-            trim_queues(who.user_id, rows)
-
-            Wake.ring(rows |> Enum.map(& &1.user_id) |> Enum.uniq())
-            {200, %{}}
+        with {200, _} = ok <- deliver(who.user_id, txn, type, Map.new(local)) do
+          to_servers(who.user_id, txn, type, remote)
+          ok
         end
       end
     end
+  end
+
+  @doc """
+  Put to-device `messages` (user → device → content) of `sender` in the
+  queues of the local users among them, once per `txn`. What `PUT
+  /sendToDevice` and the federation's `m.direct_to_device` both do.
+  """
+  @spec deliver(String.t(), String.t(), String.t(), map()) :: reply()
+  def deliver(sender, txn, type, messages) do
+    local =
+      for {user_id, devices} <- messages,
+          SukhiMatrix.local_user?(user_id),
+          do: {user_id, devices}
+
+    known =
+      KeyStore.device_keys(Enum.map(local, &elem(&1, 0)))
+      |> Enum.group_by(& &1.user_id, & &1.device_id)
+
+    rows =
+      for {user_id, devices} <- local,
+          {device_id, content} <- devices,
+          target <- targets(known[user_id] || [], device_id),
+          do: %{user_id: user_id, device_id: target, event_type: type, content: content}
+
+    cond do
+      not Enum.all?(rows, &Limits.fits?(&1.content, :to_device_bytes)) ->
+        error(413, "M_TOO_LARGE", "A message is too large")
+
+      length(rows) > @max_to_device ->
+        error(400, "M_LIMIT_EXCEEDED", "At most #{@max_to_device} messages at once")
+
+      true ->
+        case KeyStore.put_to_device(sender, txn, rows) do
+          :ok -> :ok
+          {:error, _} -> raise "to-device messages not kept"
+        end
+
+        trim_queues(sender, rows)
+
+        Wake.ring(rows |> Enum.map(& &1.user_id) |> Enum.uniq())
+        {200, %{}}
+    end
+  end
+
+  # Messages for other servers' users go to each server as one EDU.
+  defp to_servers(_sender, _txn, _type, []), do: :ok
+
+  defp to_servers(sender, txn, type, remote) do
+    for {server, users} <- Enum.group_by(remote, fn {u, _} -> Self.domain(u) end),
+        server != nil do
+      Outbox.edu(Self.default(), [server], "m.direct_to_device", %{
+        "sender" => sender,
+        "type" => type,
+        "message_id" => txn,
+        "messages" => Map.new(users)
+      })
+    end
+
+    :ok
   end
 
   defp trim_queues(sender, rows) do

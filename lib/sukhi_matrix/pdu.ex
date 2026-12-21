@@ -47,6 +47,24 @@ defmodule SukhiMatrix.Pdu do
     end
   end
 
+  @doc """
+  Add our signature to an event another server made (a restricted join we
+  let in, an invite we accept). The event ID does not change: signatures are
+  not part of the reference hash.
+  """
+  @spec countersign(String.t(), event(), String.t(), Polyjuice.Util.SigningKey.t()) ::
+          {:ok, event()} | :error
+  def countersign(version, event, server_name, key) do
+    with {:ok, redacted} <- RoomVersion.redact(version, Map.delete(event, "event_id")),
+         {:ok, %{"signatures" => %{^server_name => mine}}} <-
+           JSON.sign(redacted, server_name, key) do
+      sigs = Map.update(event["signatures"] || %{}, server_name, mine, &Map.merge(&1, mine))
+      {:ok, Map.put(event, "signatures", sigs)}
+    else
+      _ -> :error
+    end
+  end
+
   @doc "The event ID of `event`, from its reference hash."
   @spec event_id(String.t(), event()) :: {:ok, String.t()} | :error
   def event_id(version, event) do

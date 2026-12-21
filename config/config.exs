@@ -5,11 +5,16 @@ config :sukhi_matrix, ecto_repos: [SukhiMatrix.Repo]
 
 config :sukhi_matrix, Oban,
   repo: SukhiMatrix.Repo,
-  queues: [federation: 10]
+  queues: [federation: 10],
+  plugins: [{Oban.Plugins.Cron, crontab: [{"17 * * * *", SukhiMatrix.Federation.Trim}]}]
 
 if config_env() == :test do
-  config :sukhi_matrix, Oban, testing: :manual
+  config :sukhi_matrix, Oban, testing: :manual, plugins: false
   config :sukhi_matrix, SukhiMatrix.Repo, pool: Ecto.Adapters.SQL.Sandbox
   config :logger, level: :warning
+  # servers are reached by a function call into a handler a test registers
+  config :sukhi_matrix, federation_transport: SukhiMatrix.Federation.Transport.Loopback
+  config :sukhi_matrix, federation_req_options: [plug: {Req.Test, SukhiMatrix.Federation}]
+  config :sukhi_matrix, federation_allow_private: true
   config :sukhi_matrix, req_options: [plug: {Req.Test, SukhiMatrix.Auth}]
 end

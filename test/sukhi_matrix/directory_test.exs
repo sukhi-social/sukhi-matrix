@@ -73,16 +73,25 @@ defmodule SukhiMatrix.DirectoryTest do
              })
   end
 
-  test "only a user of this server can be invited by a state event" do
+  test "an invite by a state event is for a user of ours, or of a server that answers" do
     room_id = room!(@alice, %{})
 
-    for target <- ["@x:evil.example", "@x:evil.example:sukhi.social", "@:sukhi.social"] do
-      assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+    # a name of ours that is nobody's, or an empty localpart
+    assert {403, %{"errcode" => "M_FORBIDDEN"}} =
+             Client.put_state(@alice, room_id, "m.room.member", "@:sukhi.social", %{
+               "membership" => "invite"
+             })
+
+    assert {403, _} = Client.invite(@alice, room_id, %{"user_id" => "@:sukhi.social"})
+
+    # another server, which does not answer: nothing is written
+    for target <- ["@x:evil.example", "@x:evil.example:sukhi.social"] do
+      assert {502, _} =
                Client.put_state(@alice, room_id, "m.room.member", target, %{
                  "membership" => "invite"
                })
 
-      assert {403, _} = Client.invite(@alice, room_id, %{"user_id" => target})
+      assert {502, _} = Client.invite(@alice, room_id, %{"user_id" => target})
     end
 
     assert {200, _} =

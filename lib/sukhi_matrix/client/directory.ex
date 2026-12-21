@@ -17,10 +17,12 @@ defmodule SukhiMatrix.Client.Directory do
 
   The directory shows what each listed room shows of itself to someone not
   in it (name, topic, canonical alias, avatar, how many have joined, how it
-  is joined). Only this server's directory is served until federation.
+  is joined). Only this server's directory is listed; an alias of another
+  server is asked of that server.
   """
 
   alias SukhiMatrix.{Limits, Room, Store}
+  alias SukhiMatrix.Federation.{Query, Self}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Room.Events
   alias SukhiMatrix.Store.Directory, as: DirStore
@@ -36,9 +38,25 @@ defmodule SukhiMatrix.Client.Directory do
   @doc "`GET /directory/room/{roomAlias}`."
   @spec resolve(Auth.t(), String.t()) :: reply()
   def resolve(%Auth{}, name) do
-    case DirStore.find_alias(name) do
-      nil -> error(404, "M_NOT_FOUND", "No room has that alias")
-      row -> {200, %{"room_id" => row.room_id, "servers" => [SukhiMatrix.server_name()]}}
+    if remote?(name) do
+      case Query.directory(Self.default(), name) do
+        {:ok, room_id, servers} -> {200, %{"room_id" => room_id, "servers" => servers}}
+        {:error, :not_found} -> error(404, "M_NOT_FOUND", "No room has that alias")
+        {:error, _} -> error(502, "M_UNKNOWN", "The alias's server could not be reached")
+      end
+    else
+      case DirStore.find_alias(name) do
+        nil -> error(404, "M_NOT_FOUND", "No room has that alias")
+        row -> {200, %{"room_id" => row.room_id, "servers" => [SukhiMatrix.server_name()]}}
+      end
+    end
+  end
+
+  # an alias of another server is that server's to answer
+  defp remote?(name) do
+    case Self.domain(name) do
+      nil -> false
+      domain -> not Self.hosts?(domain)
     end
   end
 

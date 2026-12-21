@@ -25,7 +25,7 @@ defmodule SukhiMatrix.Client.Profile do
   @doc "`GET /profile/{userId}`, or one field of it (`displayname`, `avatar_url`)."
   @spec get(Auth.t(), String.t(), String.t() | nil) :: reply()
   def get(%Auth{}, user_id, which \\ nil) do
-    case {profile(user_id), which} do
+    case {profile_of(user_id), which} do
       {{:error, :not_found}, _} -> error(404, "M_NOT_FOUND", "No such user here")
       {{:error, _}, _} -> error(503, "M_UNKNOWN", "Profiles cannot be read right now")
       {{:ok, profile}, nil} -> {200, profile}
@@ -40,6 +40,21 @@ defmodule SukhiMatrix.Client.Profile do
     do: error(403, "M_FORBIDDEN", "Change your name and picture in sukhi's own settings")
 
   def put(%Auth{}, _user_id, _field), do: error(403, "M_FORBIDDEN", "Not your profile")
+
+  # a user of another server is asked of that server
+  defp profile_of(user_id) do
+    domain = SukhiMatrix.Federation.Self.domain(user_id)
+
+    if domain && not SukhiMatrix.Federation.Self.hosts?(domain) do
+      case SukhiMatrix.Federation.Query.profile(SukhiMatrix.Federation.Self.default(), user_id) do
+        {:ok, profile} -> {:ok, profile}
+        {:error, :not_found} -> {:error, :not_found}
+        {:error, _} -> {:error, :unreachable}
+      end
+    else
+      profile(user_id)
+    end
+  end
 
   @doc "What a local user's profile holds. Only what has a value is in it."
   @spec profile(String.t()) :: {:ok, map()} | {:error, :not_found | term()}

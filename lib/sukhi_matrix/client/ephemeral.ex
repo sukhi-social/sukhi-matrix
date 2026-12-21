@@ -23,6 +23,7 @@ defmodule SukhiMatrix.Client.Ephemeral do
 
   alias SukhiMatrix.{Repo, Room, Store, Typing, Wake}
   alias SukhiMatrix.Auth
+  alias SukhiMatrix.Federation.Edu
   alias SukhiMatrix.Store.Receipts
 
   @type reply :: {pos_integer(), map()}
@@ -42,6 +43,7 @@ defmodule SukhiMatrix.Client.Ephemeral do
       # Typing is in memory, but it takes a place in the stream like the rest.
       :ok = Repo.locked(fn -> Typing.set(room_id, who.user_id, how) end)
       Wake.ring(members)
+      Edu.typing(room_id, who.user_id, how != :stop)
       {200, %{}}
     end
   end
@@ -115,8 +117,12 @@ defmodule SukhiMatrix.Client.Ephemeral do
     ts = System.system_time(:millisecond)
 
     case Receipts.put(room_id, who.user_id, type, thread_id, record.event_id, record.id, ts) do
-      :ok -> Wake.ring([who.user_id])
-      :old -> :ok
+      :ok ->
+        Wake.ring([who.user_id])
+        if type == "m.read", do: Edu.read(room_id, who.user_id, record.event_id, thread_id, ts)
+
+      :old ->
+        :ok
     end
   end
 

@@ -23,6 +23,13 @@ defmodule SukhiMatrix.Plug do
   `auth_metadata` and `login` needs a user: `SukhiMatrix.Auth` says who,
   here, before the endpoint runs, and nothing behind it asks again.
 
+  The Server-Server API, for other servers (`SukhiMatrix.Federation.Server`),
+  each call proved by its `X-Matrix` header (`SukhiMatrix.Federation.Auth`):
+  `make_join`, `send_join`, `make_leave`, `send_leave`, `invite`, `send`,
+  `state`, `state_ids`, `event`, `backfill`, `get_missing_events`,
+  `user/keys/query`, `user/keys/claim`,
+  `query/directory`, `query/profile`.
+
   Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
 
   And one for sukhi itself, which proves it is sukhi with the same client ID
@@ -41,6 +48,8 @@ defmodule SukhiMatrix.Plug do
   import Plug.Conn
 
   alias SukhiMatrix.{Auth, Client, ServerKeys}
+  alias SukhiMatrix.Federation
+  alias SukhiMatrix.Federation.Server
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media, Profile}
 
   @unrecognized JSON.encode!(%{"errcode" => "M_UNRECOGNIZED", "error" => "Unrecognized request"})
@@ -81,6 +90,14 @@ defmodule SukhiMatrix.Plug do
     end
   end
 
+  # Another server, proved by its X-Matrix header (`SukhiMatrix.Federation.Auth`).
+  defp serve(conn, :server, endpoint) do
+    case Federation.Auth.verify(federation_request(conn)) do
+      {:ok, caller} -> answer(conn, endpoint.(conn, caller))
+      {status, body} -> reply(conn, {status, body})
+    end
+  end
+
   defp serve(conn, :sukhi, endpoint) do
     if Auth.sukhi?(conn),
       do: answer(conn, endpoint.(conn, nil)),
@@ -102,6 +119,7 @@ defmodule SukhiMatrix.Plug do
   defp route([".well-known", "matrix", "server"]), do: get(&well_known_server/2)
   defp route([".well-known", "matrix", "client"]), do: get(&well_known_client/2)
 
+  defp route(["_matrix", "federation" | rest]), do: federation(rest)
   defp route(["_matrix", "client" | rest]), do: client(rest)
   defp route(["_matrix", "media", "v3", "upload"]), do: {:user, %{"POST" => &Media.upload/2}}
 
@@ -109,6 +127,79 @@ defmodule SukhiMatrix.Plug do
     do: {:sukhi, %{"DELETE" => fn _, _ -> device_gone(localpart, device_id) end}}
 
   defp route(_), do: nil
+
+  defp federation(["v1", "query", "directory"]),
+    do: server(%{"GET" => fn conn, caller -> Server.query_directory(caller, query(conn)) end})
+
+  defp federation(["v1", "query", "profile"]),
+    do: server(%{"GET" => fn conn, caller -> Server.query_profile(caller, query(conn)) end})
+
+  defp federation(["v1", "make_join", room, user]) do
+    server(%{
+      "GET" => fn conn, caller -> Server.make_join(caller, room, user, versions(conn)) end
+    })
+  end
+
+  defp federation(["v1", "make_leave", room, user]),
+    do: server(%{"GET" => fn _, caller -> Server.make_leave(caller, room, user) end})
+
+  defp federation(["v2", "send_join", room, event_id]),
+    do:
+      server(%{
+        "PUT" => fn conn, caller -> Server.send_join(caller, room, event_id, body(conn)) end
+      })
+
+  defp federation(["v2", "send_leave", room, event_id]),
+    do:
+      server(%{
+        "PUT" => fn conn, caller -> Server.send_leave(caller, room, event_id, body(conn)) end
+      })
+
+  defp federation(["v2", "invite", room, event_id]),
+    do:
+      server(%{"PUT" => fn conn, caller -> Server.invite(caller, room, event_id, body(conn)) end})
+
+  defp federation(["v1", "send", txn]),
+    do: server(%{"PUT" => fn conn, caller -> Server.send(caller, txn, body(conn)) end})
+
+  defp federation(["v1", "state", room]),
+    do: server(%{"GET" => fn conn, caller -> Server.state(caller, room, query(conn)) end})
+
+  defp federation(["v1", "state_ids", room]),
+    do: server(%{"GET" => fn conn, caller -> Server.state_ids(caller, room, query(conn)) end})
+
+  defp federation(["v1", "event", event_id]),
+    do: server(%{"GET" => fn _, caller -> Server.event(caller, event_id) end})
+
+  defp federation(["v1", "backfill", room]) do
+    server(%{
+      "GET" => fn conn, caller ->
+        Server.backfill(caller, room, query(conn), query_list(conn, "v"))
+      end
+    })
+  end
+
+  defp federation(["v1", "get_missing_events", room]),
+    do:
+      server(%{
+        "POST" => fn conn, caller -> Server.get_missing_events(caller, room, body(conn)) end
+      })
+
+  defp federation(["v1", "user", "keys", "query"]),
+    do: server(%{"POST" => fn conn, caller -> Server.user_keys_query(caller, body(conn)) end})
+
+  defp federation(["v1", "user", "keys", "claim"]),
+    do: server(%{"POST" => fn conn, caller -> Server.user_keys_claim(caller, body(conn)) end})
+
+  defp federation(_), do: nil
+
+  # `ver=10&ver=11`: a key that repeats
+  defp query_list(conn, name),
+    do: for({^name, v} <- URI.query_decoder(conn.query_string), do: v)
+
+  defp versions(conn), do: query_list(conn, "ver")
+
+  defp server(methods), do: {:server, methods}
 
   defp client(["versions"]), do: get(fn _, _ -> Client.versions() end)
   defp client(["v1", "auth_metadata"]), do: get(fn _, _ -> Client.auth_metadata() end)
@@ -126,7 +217,10 @@ defmodule SukhiMatrix.Plug do
   defp user(["createRoom"]),
     do: {:user, %{"POST" => fn conn, who -> Client.create_room(who, body(conn)) end}}
 
-  defp user(["join", room]), do: {:user, %{"POST" => fn _, who -> Client.join(who, room) end}}
+  defp user(["join", room]),
+    do:
+      {:user,
+       %{"POST" => fn conn, who -> Client.join(who, room, query_list(conn, "server_name")) end}}
 
   defp user(["user", user_id, "filter"]),
     do: {:user, %{"POST" => fn _, who -> Client.put_filter(who, user_id) end}}
@@ -251,7 +345,11 @@ defmodule SukhiMatrix.Plug do
      }}
   end
 
-  defp room(room, ["join"]), do: {:user, %{"POST" => fn _, who -> Client.join(who, room) end}}
+  defp room(room, ["join"]),
+    do:
+      {:user,
+       %{"POST" => fn conn, who -> Client.join(who, room, query_list(conn, "server_name")) end}}
+
   defp room(room, ["leave"]), do: {:user, %{"POST" => fn _, who -> Client.leave(who, room) end}}
 
   defp room(room, ["invite"]),
@@ -314,6 +412,25 @@ defmodule SukhiMatrix.Plug do
   defp body(_conn), do: %{}
 
   defp query(conn), do: fetch_query_params(conn).query_params
+
+  # What `Federation.Auth` checks: the path and query as they came, and the
+  # body of a PUT or POST (a body that is not an object was refused as no body).
+  defp federation_request(conn) do
+    uri =
+      case conn.query_string do
+        "" -> conn.request_path
+        qs -> conn.request_path <> "?" <> qs
+      end
+
+    body = if conn.method in ["PUT", "POST"], do: body(conn), else: :none
+
+    %{
+      method: conn.method,
+      uri: uri,
+      authorization: List.first(get_req_header(conn, "authorization")),
+      body: body
+    }
+  end
 
   # A device this server never saw is gone already.
   defp device_gone(localpart, device_id) do

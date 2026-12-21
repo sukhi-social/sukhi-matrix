@@ -31,7 +31,9 @@ defmodule SukhiMatrix.Repo do
   defp take_stream_lock(repo), do: repo.query!("SELECT pg_advisory_xact_lock($1)", [@stream_lock])
 
   @typedoc "One changeset to insert or update, under a name unique in its batch."
-  @type step :: {:insert | :update, {term(), Ecto.Changeset.t()}}
+  @type step ::
+          {:insert | :update, {term(), Ecto.Changeset.t()}}
+          | {:run, {term(), (module() -> term())}}
 
   @doc "Write all the steps in one transaction, or none of them, under the stream lock."
   @spec write_batch([step()]) :: {:ok, map()} | {:error, term(), term()}
@@ -43,8 +45,14 @@ defmodule SukhiMatrix.Repo do
 
     multi =
       Enum.reduce(steps, lock, fn
-        {:insert, {name, changeset}}, multi -> Ecto.Multi.insert(multi, name, changeset)
-        {:update, {name, changeset}}, multi -> Ecto.Multi.update(multi, name, changeset)
+        {:insert, {name, changeset}}, multi ->
+          Ecto.Multi.insert(multi, name, changeset)
+
+        {:update, {name, changeset}}, multi ->
+          Ecto.Multi.update(multi, name, changeset)
+
+        {:run, {name, fun}}, multi ->
+          Ecto.Multi.run(multi, name, fn repo, _ -> {:ok, fun.(repo)} end)
       end)
 
     case transaction(multi) do
