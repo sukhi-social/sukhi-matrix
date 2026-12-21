@@ -83,6 +83,8 @@ Done:
 - **Asking**: `GET {url}/_matrix/app/v1/users/{userId}` for a user of its namespace we do not know (on profile reads and local invites), `GET .../rooms/{alias}` for an alias (on `GET /directory/room` and join by alias); 200 is believed only if the service then made it (registered the user, made the alias). `POST /_matrix/client/v1/appservice/{id}/ping` calls `POST {url}/_matrix/app/v1/ping`.
 - **Calls out**: only to a registration's `url`, https only, no redirects, 5 s to connect and 15 s to answer; no private-address check (a registration is our own configuration; no other path adds a url).
 
+- **Catching up** (a service that was down): after 20 failed tries what waited for it is dropped, and the log says `appservice <id> has not answered for days; <n> waiting rows dropped`. The service takes back what it missed itself: `GET /_matrix/client/v3/joined_rooms?user_id=<its user>` (as_token) for the rooms, then for each room `GET /rooms/{roomId}/messages?dir=f&from=$event_id&user_id=...`, reading forwards from the last event it has seen, page by page (`end` is the next token, a stream ID; no `end` is the end). **This `from=$event_id` is an extension of the spec** (the spec's `from` is a token): an event that is not in the room is 404 `M_NOT_FOUND`; `dir=b` is as it was (an event ID is no token there). The user has to be joined to the room (403 otherwise). What cannot be had back this way: an event that is `history` here (fetched from other servers, older than the room's stream; `dir=f` from it is the existing 400 `M_INVALID_PARAM`), and a room the user left or was never in; for those the service starts from `dir=b` of the stream's start or gives up.
+
 Not done / undecided:
 | Part | Note |
 |---|---|

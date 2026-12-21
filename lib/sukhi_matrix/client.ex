@@ -461,9 +461,9 @@ defmodule SukhiMatrix.Client do
   @spec messages(Auth.t(), String.t(), map()) :: reply()
   def messages(%Auth{} = who, room_id, query) do
     with {:ok, state} <- joined_state(who, room_id),
-         {:ok, from} <- page_token(query["from"]),
          {:ok, limit} <- limit(query["limit"]),
-         {:ok, dir} <- dir(query["dir"]) do
+         {:ok, dir} <- dir(query["dir"]),
+         {:ok, from} <- page_token(query["from"], dir, room_id) do
       case {dir, from} do
         {"b", {:history, depth}} ->
           history_page(who, room_id, state, depth, limit)
@@ -547,6 +547,23 @@ defmodule SukhiMatrix.Client do
         "shared"
 
   # `d<depth>` names the place below the stream; any other is a record ID
+  # An extension of the spec, for an application service that was away:
+  # `dir=f&from=$event_id` reads forwards from after that event of the room.
+  defp page_token("$" <> _ = event_id, "f", room_id) do
+    case Store.event(event_id) do
+      %{room_id: ^room_id, kind: "timeline", id: id} ->
+        {:ok, {:id, id}}
+
+      %{room_id: ^room_id, kind: "history"} ->
+        error(400, "M_INVALID_PARAM", "History cannot be read forwards")
+
+      _ ->
+        error(404, "M_NOT_FOUND", "No such event in this room")
+    end
+  end
+
+  defp page_token(t, _dir, _room_id), do: page_token(t)
+
   defp page_token("d" <> depth) when depth != "" do
     case Integer.parse(depth) do
       {n, ""} when n > 0 -> {:ok, {:history, n}}

@@ -730,4 +730,120 @@ defmodule SukhiMatrix.AppServiceTest do
       refute_received {:hit, _}
     end
   end
+
+  describe "catching up after being away" do
+    setup do
+      register!()
+      {:ok, room_id} = Room.create(@alice, preset: "public_chat")
+
+      {:ok, other} = Room.create(@alice, preset: "public_chat")
+
+      {:ok, _} =
+        Room.submit(room_id, %{
+          "type" => "m.room.member",
+          "state_key" => @kodama,
+          "sender" => @kodama,
+          "content" => %{"membership" => "join"}
+        })
+
+      %{room_id: room_id, other: other}
+    end
+
+    defp messages(room_id, query, user \\ @kodama) do
+      call(:get, "/_matrix/client/v3/rooms/#{URI.encode_www_form(room_id)}/messages", nil,
+        query: "?user_id=" <> URI.encode_www_form(user) <> query
+      )
+    end
+
+    test "joined_rooms as a user of the service is that user's rooms only", %{
+      room_id: room_id,
+      other: other
+    } do
+      conn = call(:get, "/_matrix/client/v3/joined_rooms", nil, query: as(@kodama))
+      assert json(conn) == %{"joined_rooms" => [room_id]}
+      refute other in json(conn)["joined_rooms"]
+
+      # the service's own user has none of them
+      conn = call(:get, "/_matrix/client/v3/joined_rooms", nil)
+      assert json(conn) == %{"joined_rooms" => []}
+    end
+
+    test "messages are read by a user who is joined, and not by one who is not", %{
+      room_id: room_id,
+      other: other
+    } do
+      say(room_id, "hello")
+      conn = messages(room_id, "&dir=b")
+      assert conn.status == 200
+      assert Enum.any?(json(conn)["chunk"], &(&1["content"]["body"] == "hello"))
+
+      conn = messages(other, "&dir=b")
+      assert conn.status == 403
+      assert %{"errcode" => "M_FORBIDDEN"} = json(conn)
+    end
+
+    test "dir=f from an event ID reads what came after it, page by page", %{room_id: room_id} do
+      a = say(room_id, "a")
+      b = say(room_id, "b")
+      c = say(room_id, "c")
+      d = say(room_id, "d")
+
+      conn = messages(room_id, "&dir=f&limit=2&from=" <> URI.encode_www_form(a))
+      assert conn.status == 200
+      page = json(conn)
+      assert Enum.map(page["chunk"], & &1["event_id"]) == [b, c]
+      assert is_binary(page["end"])
+
+      conn = messages(room_id, "&dir=f&limit=2&from=" <> URI.encode_www_form(page["end"]))
+      page = json(conn)
+      assert Enum.map(page["chunk"], & &1["event_id"]) == [d]
+      refute Map.has_key?(page, "end")
+    end
+
+    test "an event that is not in the room is 404; history cannot be read forwards", %{
+      room_id: room_id,
+      other: other
+    } do
+      elsewhere = say(other, "elsewhere")
+
+      for id <- ["$nope", elsewhere] do
+        conn = messages(room_id, "&dir=f&from=" <> URI.encode_www_form(id))
+        assert conn.status == 404
+        assert %{"errcode" => "M_NOT_FOUND"} = json(conn)
+      end
+
+      assert ["$old"] = Store.put_history(room_id, [history_pdu(room_id)])
+      conn = messages(room_id, "&dir=f&from=%24old")
+      assert conn.status == 400
+      assert %{"errcode" => "M_INVALID_PARAM"} = json(conn)
+
+      # backwards is as it was: an event ID is no token there
+      assert messages(room_id, "&dir=b&from=" <> URI.encode_www_form(elsewhere)).status == 400
+    end
+
+    defp history_pdu(room_id) do
+      %{
+        "event_id" => "$old",
+        "room_id" => room_id,
+        "type" => "m.room.message",
+        "sender" => @alice,
+        "content" => %{"body" => "old"},
+        "depth" => 1,
+        "origin_server_ts" => 1
+      }
+    end
+
+    test "the log says which service and how many were dropped", %{room_id: room_id} do
+      say(room_id, "x")
+      service(&Plug.Conn.send_resp(&1, 500, ""))
+      job = %Oban.Job{args: %{"appservice" => "loka"}, attempt: 20, max_attempts: 20}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:cancel, _} = AppService.Sender.perform(job)
+        end)
+
+      assert log =~ "appservice loka has not answered for days; 2 waiting rows dropped"
+    end
+  end
 end
