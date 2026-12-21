@@ -9,7 +9,7 @@ defmodule SukhiMatrix.Client.Topics do
   (`SukhiMatrix.History`, as `/messages`): its count, senders and last
   message are those of the messages visible to them, and a topic none of
   whose messages they may read is not shown. `unread` is how many of those
-  came after the reader's `m.read` receipt for the room, not counting their own (the room's, not the
+  came after the reader's `m.read` or `m.read.private` receipt (the later) for the room, not counting their own (the room's, not the
   topic's: there is no read position for a topic). Topics are newest message
   first; `next_batch` is the stream position to pass as `from`.
 

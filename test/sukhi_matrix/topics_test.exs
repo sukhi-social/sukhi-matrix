@@ -421,6 +421,52 @@ defmodule SukhiMatrix.TopicsTest do
       assert unread.(@bob) == %{"mine" => 0, "mixed" => 0}
     end
 
+    test "a private receipt counts for unread, the later of the two, and is shown to no one else",
+         %{room: room} do
+      join(room, @bob_id)
+      root = start(room, "t")
+      a = follow(room, root)
+      b = follow(room, root)
+      c = follow(room, root)
+
+      unread = fn ->
+        {200, %{"topics" => [t]}} = list(@bob, room)
+        t["unread"]
+      end
+
+      assert unread.() == 4
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read.private", b, %{})
+      assert unread.() == 1
+      # the later of the two
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read", a, %{})
+      assert unread.() == 1
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read", c, %{})
+      assert unread.() == 0
+
+      # it is not in what others are given: not by /sync, not to other servers
+      assert {200, _} = Ephemeral.receipt(@alice, room, "m.read.private", c, %{})
+      assert {200, _} = Ephemeral.receipt(@bob, room, "m.read.private", c, %{})
+
+      shown = fn who ->
+        {200, %{"rooms" => %{"join" => %{^room => %{"ephemeral" => %{"events" => events}}}}}} =
+          SukhiMatrix.Client.sync(who, %{})
+
+        for %{"type" => "m.receipt", "content" => content} <- events,
+            {_event, types} <- content,
+            {type, users} <- types,
+            {user, _} <- users,
+            do: {type, user}
+      end
+
+      assert {"m.read", @bob_id} in shown.(@bob)
+      assert {"m.read.private", @alice_id} in shown.(@alice)
+      refute Enum.any?(shown.(@alice), &match?({"m.read.private", @bob_id}, &1))
+      refute Enum.any?(shown.(@bob), &match?({"m.read.private", @alice_id}, &1))
+
+      for row <- SukhiMatrix.Federation.Outbox.pending("remote.test"),
+          do: refute(inspect(row) =~ "private")
+    end
+
     test "only what the reader may see of a topic is shown", %{room: room} do
       state(room, "m.room.history_visibility", "", @alice_id, %{"history_visibility" => "joined"})
       hidden = start(room, "before bob")

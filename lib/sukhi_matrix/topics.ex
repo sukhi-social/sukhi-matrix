@@ -354,6 +354,8 @@ defmodule SukhiMatrix.Topics do
     Repo.all(from r in Row, where: r.room_id == ^room_id and r.topic_key == ^k and not r.redacted)
   end
 
+  # TODO: past a few thousand messages in one topic, keep count, senders and
+  # unread in the index; now the page's topics' messages are read from the events.
   @doc "The messages of topics: the first message and what relates to it as a thread, by root, oldest first."
   @spec messages(String.t(), [String.t()]) :: %{String.t() => [%Event{}]}
   def messages(_room_id, []), do: %{}
