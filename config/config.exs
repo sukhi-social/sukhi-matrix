@@ -8,6 +8,11 @@ config :sukhi_matrix, Oban,
   queues: [federation: 10, appservice: 5],
   plugins: [{Oban.Plugins.Cron, crontab: [{"17 * * * *", SukhiMatrix.Federation.Trim}]}]
 
+# debug logs every query with its values: signing seeds, keys, message content.
+if config_env() == :prod do
+  config :logger, level: :info
+end
+
 if config_env() == :test do
   config :sukhi_matrix, Oban, testing: :manual, plugins: false
   config :sukhi_matrix, SukhiMatrix.Repo, pool: Ecto.Adapters.SQL.Sandbox
