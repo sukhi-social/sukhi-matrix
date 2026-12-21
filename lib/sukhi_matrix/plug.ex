@@ -214,6 +214,25 @@ defmodule SukhiMatrix.Plug do
   defp client(["v1", "appservice", id, "ping"]),
     do: {:user, %{"POST" => fn conn, who -> SukhiMatrix.AppService.ping(who, id, body(conn)) end}}
 
+  defp client(["v1", "rooms", room, "threads"]),
+    do: {:user, %{"GET" => fn conn, who -> Client.Relations.threads(who, room, query(conn)) end}}
+
+  defp client(["v1", "rooms", room, "relations", event_id | rest]) when length(rest) <= 2 do
+    {rel_type, event_type} =
+      case rest do
+        [] -> {nil, nil}
+        [rel] -> {rel, nil}
+        [rel, type] -> {rel, type}
+      end
+
+    {:user,
+     %{
+       "GET" => fn conn, who ->
+         Client.Relations.relations(who, room, event_id, rel_type, event_type, query(conn))
+       end
+     }}
+  end
+
   # not standard (unstable): the topics of a room (docs/MIGRATION.md, "Topics")
   defp client(["unstable", "org.sukhi.topics", "rooms", room, "topics"]),
     do: {:user, %{"GET" => fn conn, who -> Client.Topics.list(who, room, query(conn)) end}}
@@ -239,10 +258,10 @@ defmodule SukhiMatrix.Plug do
        %{"POST" => fn conn, who -> Client.join(who, room, query_list(conn, "server_name")) end}}
 
   defp user(["user", user_id, "filter"]),
-    do: {:user, %{"POST" => fn _, who -> Client.put_filter(who, user_id) end}}
+    do: {:user, %{"POST" => fn conn, who -> Client.put_filter(who, user_id, body(conn)) end}}
 
-  defp user(["user", user_id, "filter", _filter_id]),
-    do: {:user, %{"GET" => fn _, who -> Client.get_filter(who, user_id) end}}
+  defp user(["user", user_id, "filter", filter_id]),
+    do: {:user, %{"GET" => fn _, who -> Client.get_filter(who, user_id, filter_id) end}}
 
   defp user(["user", user_id, "account_data", type]), do: account_data(user_id, "", type)
 

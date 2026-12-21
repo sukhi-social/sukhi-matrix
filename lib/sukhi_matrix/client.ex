@@ -25,6 +25,7 @@ defmodule SukhiMatrix.Client do
   alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Profile}
   alias SukhiMatrix.Room.Events
+  alias SukhiMatrix.Store.Filters
 
   @type reply :: {pos_integer(), map()}
 
@@ -89,17 +90,59 @@ defmodule SukhiMatrix.Client do
      }}
   end
 
-  # Filters are taken and not applied yet: every /sync answers in full.
-  @spec put_filter(Auth.t(), String.t()) :: reply()
-  def put_filter(%Auth{} = who, user_id) do
-    if user_id == who.user_id,
-      do: {200, %{"filter_id" => "0"}},
-      else: forbidden("Not your filter")
+  # Filters are kept, and /sync reads one thing from them
+  # (`unread_thread_notifications`); every /sync answers in full otherwise.
+  @spec put_filter(Auth.t(), String.t(), map()) :: reply()
+  def put_filter(who, user_id, filter \\ %{})
+
+  def put_filter(%Auth{} = who, user_id, filter) do
+    cond do
+      user_id != who.user_id ->
+        forbidden("Not your filter")
+
+      not Limits.fits?(filter, :filter_bytes) ->
+        error(413, "M_TOO_LARGE", "The filter is too large")
+
+      true ->
+        case Filters.put(who.user_id, filter) do
+          {:ok, id} -> {200, %{"filter_id" => id}}
+          {:error, :full} -> error(400, "M_RESOURCE_LIMIT_EXCEEDED", "Too many filters")
+        end
+    end
   end
 
-  @spec get_filter(Auth.t(), String.t()) :: reply()
-  def get_filter(%Auth{} = who, user_id) do
-    if user_id == who.user_id, do: {200, %{}}, else: forbidden("Not your filter")
+  @spec get_filter(Auth.t(), String.t(), String.t()) :: reply()
+  def get_filter(%Auth{} = who, user_id, filter_id) do
+    cond do
+      user_id != who.user_id -> forbidden("Not your filter")
+      filter = Filters.get(user_id, filter_id) -> {200, filter}
+      true -> error(404, "M_NOT_FOUND", "No such filter")
+    end
+  end
+
+  # `filter` of /sync: the JSON itself, or the ID of one posted. Does it ask
+  # for per-thread counts (`unread_thread_notifications` on a room filter)?
+  defp thread_counts?(%Auth{user_id: user}, filter) do
+    filter =
+      case filter do
+        "{" <> _ ->
+          case JSON.decode(filter) do
+            {:ok, %{} = f} -> f
+            _ -> %{}
+          end
+
+        id when is_binary(id) ->
+          Filters.get(user, id) || %{}
+
+        _ ->
+          %{}
+      end
+
+    room = if is_map(filter["room"]), do: filter["room"], else: %{}
+
+    Enum.any?(["timeline", "state", "ephemeral", "account_data"], fn key ->
+      is_map(room[key]) and room[key]["unread_thread_notifications"] == true
+    end)
   end
 
   # ── rooms: making, joining, leaving ─────────────────────────────────────
@@ -487,7 +530,7 @@ defmodule SukhiMatrix.Client do
     seen = History.visible(chunk, room_id, who.user_id)
 
     body = %{
-      "chunk" => Enum.map(seen, &client_event(&1, who)),
+      "chunk" => SukhiMatrix.Relations.render(seen, room_id, who),
       "start" => from || start_of(chunk)
     }
 
@@ -526,7 +569,10 @@ defmodule SukhiMatrix.Client do
           records
         end
 
-      body = %{"chunk" => Enum.map(records, &client_event(&1, who)), "start" => "d#{depth}"}
+      body = %{
+        "chunk" => SukhiMatrix.Relations.render(records, room_id, who),
+        "start" => "d#{depth}"
+      }
 
       case records do
         [] ->
@@ -629,16 +675,18 @@ defmodule SukhiMatrix.Client do
   def sync(%Auth{} = who, query) do
     with {:ok, since} <- token(query["since"]),
          {:ok, timeout} <- timeout(query["timeout"]) do
+      opts = [thread_counts: thread_counts?(who, query["filter"])]
+
       if since == nil do
-        {200, initial_sync(who)}
+        {200, initial_sync(who, opts)}
       else
         Wake.listen(who.user_id)
 
         try do
-          case incremental_sync(who, since) do
+          case incremental_sync(who, since, opts) do
             {:empty, _body} when timeout > 0 ->
               Wake.wait(timeout)
-              {_, body} = incremental_sync(who, since)
+              {_, body} = incremental_sync(who, since, opts)
               {200, body}
 
             {_, body} ->
@@ -662,7 +710,7 @@ defmodule SukhiMatrix.Client do
 
   # `next` is taken before anything is read, so whatever is written from then
   # on is past it, and comes with the next sync.
-  defp initial_sync(who) do
+  defp initial_sync(who, opts) do
     next = Repo.horizon()
     memberships = Store.memberships(who.user_id)
 
@@ -679,7 +727,7 @@ defmodule SukhiMatrix.Client do
     joined =
       Map.new(timelines, fn {room_id, {limited, timeline}} ->
         extra = {room_data[room_id] || [], ephemeral[room_id] || []}
-        {room_id, joined_room(who, room_id, timeline, limited, :full, extra)}
+        {room_id, joined_room(who, room_id, timeline, limited, :full, extra, opts)}
       end)
 
     invites = invites(memberships, nil, next)
@@ -691,7 +739,7 @@ defmodule SukhiMatrix.Client do
   # they joined since `since` comes with its whole state, as on a first sync.
   # When there are more events than one answer carries, `next` is the last one
   # given, and nothing past it is given of anything else either.
-  defp incremental_sync(who, since) do
+  defp incremental_sync(who, since, opts) do
     horizon = Repo.horizon()
     memberships = Store.memberships(who.user_id)
     joined_ids = for {room_id, "join", _} <- memberships, do: room_id
@@ -731,7 +779,7 @@ defmodule SukhiMatrix.Client do
         room_events = by_room[room_id] || []
         kind = if room_id in new_rooms, do: :full, else: :none
         extra = {room_data[room_id] || [], ephemeral[room_id] || []}
-        {room_id, joined_room(who, room_id, room_events, false, kind, extra)}
+        {room_id, joined_room(who, room_id, room_events, false, kind, extra, opts)}
       end
 
     invites = invites(memberships, since, next)
@@ -774,7 +822,7 @@ defmodule SukhiMatrix.Client do
   defp trim(events), do: {false, events}
 
   # `:full`: the state as it stands, less what the timeline itself carries.
-  defp joined_room(who, room_id, timeline, limited, kind, {account_data, ephemeral}) do
+  defp joined_room(who, room_id, timeline, limited, kind, {account_data, ephemeral}, opts) do
     in_timeline = MapSet.new(timeline, & &1.event_id)
 
     state =
@@ -789,7 +837,7 @@ defmodule SukhiMatrix.Client do
       end
 
     timeline_body = %{
-      "events" => Enum.map(timeline, &client_event(&1, who)),
+      "events" => SukhiMatrix.Relations.render(timeline, room_id, who),
       "limited" => limited
     }
 
@@ -799,13 +847,22 @@ defmodule SukhiMatrix.Client do
         [] -> timeline_body
       end
 
-    %{
+    room = %{
       "timeline" => timeline_body,
       "state" => %{"events" => state},
       "ephemeral" => %{"events" => ephemeral},
       "account_data" => %{"events" => account_data},
       "unread_notifications" => %{}
     }
+
+    # per-thread counts, if the filter asked (a thread without any is left out)
+    with true <- opts[:thread_counts],
+         counts when counts != %{} <-
+           SukhiMatrix.Relations.thread_notifications(room_id, who.user_id) do
+      Map.put(room, "unread_thread_notifications", counts)
+    else
+      _ -> room
+    end
   end
 
   # The membership events that changed since `since` (all of them, on a
