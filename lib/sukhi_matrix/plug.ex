@@ -23,6 +23,12 @@ defmodule SukhiMatrix.Plug do
   `auth_metadata` and `login` needs a user: `SukhiMatrix.Auth` says who,
   here, before the endpoint runs, and nothing behind it asks again.
 
+  The Server-Server API, for other servers (`SukhiMatrix.Federation.Server`),
+  each call proved by its `X-Matrix` header (`SukhiMatrix.Federation.Auth`):
+  `make_join`, `send_join`, `make_leave`, `send_leave`, `invite`, `send`,
+  `state`, `state_ids`, `event`, `backfill`, `get_missing_events`,
+  `query/directory`, `query/profile`.
+
   Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
 
   And one for sukhi itself, which proves it is sukhi with the same client ID
@@ -204,7 +210,10 @@ defmodule SukhiMatrix.Plug do
   defp user(["createRoom"]),
     do: {:user, %{"POST" => fn conn, who -> Client.create_room(who, body(conn)) end}}
 
-  defp user(["join", room]), do: {:user, %{"POST" => fn _, who -> Client.join(who, room) end}}
+  defp user(["join", room]),
+    do:
+      {:user,
+       %{"POST" => fn conn, who -> Client.join(who, room, query_list(conn, "server_name")) end}}
 
   defp user(["user", user_id, "filter"]),
     do: {:user, %{"POST" => fn _, who -> Client.put_filter(who, user_id) end}}
@@ -329,7 +338,11 @@ defmodule SukhiMatrix.Plug do
      }}
   end
 
-  defp room(room, ["join"]), do: {:user, %{"POST" => fn _, who -> Client.join(who, room) end}}
+  defp room(room, ["join"]),
+    do:
+      {:user,
+       %{"POST" => fn conn, who -> Client.join(who, room, query_list(conn, "server_name")) end}}
+
   defp room(room, ["leave"]), do: {:user, %{"POST" => fn _, who -> Client.leave(who, room) end}}
 
   defp room(room, ["invite"]),

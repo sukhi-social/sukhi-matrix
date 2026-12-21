@@ -451,6 +451,62 @@ defmodule SukhiMatrix.Store do
     )
   end
 
+  @doc "The oldest event of the room's stream (by depth), or nil."
+  @spec oldest(String.t()) :: pdu() | nil
+  def oldest(room_id) do
+    Repo.one(
+      from e in Event,
+        where: e.room_id == ^room_id and e.kind in ["timeline", "history"],
+        order_by: [asc: e.depth, asc: e.id],
+        limit: 1,
+        select: e.pdu
+    )
+  end
+
+  @doc "Keep events fetched from another server as history (not in the stream); the IDs new here."
+  @spec put_history(String.t(), [pdu()]) :: [String.t()]
+  def put_history(room_id, pdus) do
+    for pdu <- pdus, event(pdu["event_id"]) == nil do
+      changeset =
+        event_changeset(room_id, pdu, nil) |> Ecto.Changeset.put_change(:kind, "history")
+
+      {:ok, _} = Repo.write_batch([{:insert, {:event, changeset}}])
+      pdu["event_id"]
+    end
+  end
+
+  @doc "Forget the room's history that was fetched from other servers: it can be fetched again. How many went."
+  @spec drop_history(String.t()) :: non_neg_integer()
+  def drop_history(room_id) do
+    {n, _} =
+      Repo.delete_all(from e in Event, where: e.room_id == ^room_id and e.kind == "history")
+
+    n
+  end
+
+  @doc "History events of the room before `depth`, newest first."
+  @spec history_before(String.t(), integer(), pos_integer()) :: [pdu()]
+  def history_before(room_id, depth, limit) do
+    Repo.all(
+      from e in Event,
+        where: e.room_id == ^room_id and e.kind in ["timeline", "history"] and e.depth < ^depth,
+        order_by: [desc: e.depth, desc: e.id],
+        limit: ^limit,
+        select: e.pdu
+    )
+  end
+
+  @doc "Make the room's row if it has none (a room another server made, that we join)."
+  @spec ensure_room(String.t(), String.t(), String.t()) :: :ok
+  def ensure_room(room_id, version, creator) do
+    Repo.insert!(%Room{room_id: room_id, version: version, creator: creator},
+      on_conflict: :nothing,
+      conflict_target: :room_id
+    )
+
+    :ok
+  end
+
   @doc "The users joined to the room now."
   @spec joined_users(String.t()) :: [String.t()]
   def joined_users(room_id) do

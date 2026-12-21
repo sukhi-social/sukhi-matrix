@@ -258,6 +258,7 @@ defmodule SukhiMatrix.Federation.Server do
          :ok <- local_account(pdu["state_key"]),
          {:ok, signed} <- countersigned(version, pdu, me),
          :ok <- keep_invite(me, room_id, version, signed, body["invite_room_state"], origin) do
+      Room.forget(room_id)
       Wake.ring([signed["state_key"]])
       {200, %{"event" => wire(signed)}}
     else

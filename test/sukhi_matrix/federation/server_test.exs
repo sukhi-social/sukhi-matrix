@@ -197,6 +197,22 @@ defmodule SukhiMatrix.Federation.ServerTest do
     end
   end
 
+  describe "a third server" do
+    test "is told of a join through us, by us, and not the server that joined", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      {_, %{status: 200}} = join(remote, room_id)
+      second = FakeServer.start("second.test")
+      {eve, %{status: 200}} = join(second, room_id, "@eve:second.test")
+
+      assert [%{args: %{"dest" => "remote.test", "event_id" => id}}] =
+               all_enqueued(worker: Sender)
+
+      assert id == eve["event_id"]
+    end
+  end
+
   describe "events from a server in the room" do
     setup %{remote: remote, room_id: room_id} do
       {join, %{status: 200}} = join(remote, room_id)

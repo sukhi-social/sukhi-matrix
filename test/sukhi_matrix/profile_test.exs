@@ -57,9 +57,10 @@ defmodule SukhiMatrix.ProfileTest do
     assert {404, _} = Profile.get(@alice, @alice.user_id, "displayname")
   end
 
-  test "nobody, another server's user, and sukhi out of reach" do
+  test "nobody, another server's user (asked of that server), and sukhi out of reach" do
     assert {404, _} = Profile.get(@alice, "@nobody:sukhi.social")
-    assert {404, _} = Profile.get(@alice, "@alice:matrix.org")
+    # no server answers for matrix.org in tests
+    assert {503, _} = Profile.get(@alice, "@alice:matrix.org")
 
     Req.Test.stub(SukhiMatrix.Auth, &Plug.Conn.send_resp(&1, 503, ""))
     assert {503, _} = Profile.get(@alice, @alice.user_id)

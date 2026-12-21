@@ -187,6 +187,21 @@ defmodule SukhiMatrix.Room do
           {:ok, atom()} | {:error, term()}
   def accept(room_id, pdu, origin, me), do: call(room_id, {:accept, pdu, origin, me}, @long_ms)
 
+  @doc """
+  Stop the room's process, if one is running, so the next call reads the
+  store again. For after something wrote to the store without going through
+  the process (a join through another server, an invite).
+  """
+  @spec forget(String.t()) :: :ok
+  def forget(room_id) do
+    case Registry.lookup(@registry, room_id) do
+      [{pid, _}] -> _ = DynamicSupervisor.terminate_child(@supervisor, pid)
+      [] -> :ok
+    end
+
+    :ok
+  end
+
   @doc "The room's current state, as its process holds it."
   @spec state(String.t()) :: {:ok, Events.state()} | {:error, :not_found}
   def state(room_id), do: call(room_id, :state)

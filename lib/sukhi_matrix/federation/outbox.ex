@@ -54,8 +54,10 @@ defmodule SukhiMatrix.Federation.Outbox do
     members =
       for {{"m.room.member", user}, %{"content" => %{"membership" => "join"}}} <- state, do: user
 
+    # an invited user's server was asked to sign the invite: it has the event
     target =
       case pdu do
+        %{"type" => "m.room.member", "content" => %{"membership" => "invite"}} -> []
         %{"type" => "m.room.member", "state_key" => user} -> [user]
         _ -> []
       end

@@ -9,8 +9,8 @@ defmodule SukhiMatrix.Client do
   Whether an event may enter a room is never decided here: the room's process
   decides (`SukhiMatrix.Room`, through `SukhiMatrix.Rules`). What
   is decided here is what the API itself asks: that a user acts as
-  themselves, reads only rooms they are joined to, and (until federation)
-  invites only users of this server.
+  themselves and reads only rooms they are joined to. Joining and
+  inviting across servers is `SukhiMatrix.Federation.Membership`.
 
   Stream tokens (`since`, `next_batch`, `from`, `prev_batch`) are UUIDv7s from
   the clock that names the stored records, which sort by the time they were
@@ -20,6 +20,7 @@ defmodule SukhiMatrix.Client do
   """
 
   alias SukhiMatrix.{History, Limits, Repo, Room, Store, Wake}
+  alias SukhiMatrix.Federation.{Membership, Query, Self}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Profile}
@@ -106,8 +107,10 @@ defmodule SukhiMatrix.Client do
   @spec create_room(Auth.t(), map()) :: reply()
   def create_room(%Auth{} = who, body) do
     with :ok <- room_quota(who),
-         {:ok, invite} <- local_users(body["invite"] || []),
-         :ok <- invite_count(invite),
+         {:ok, all_invites} <- user_ids(body["invite"] || []),
+         :ok <- invite_count(all_invites),
+         invite = Enum.filter(all_invites, &Self.local_user?/1),
+         remote = all_invites -- invite,
          :ok <- string_or_nil(body["name"], "name"),
          :ok <- string_or_nil(body["topic"], "topic"),
          :ok <- string_or_nil(body["room_version"], "room_version"),
@@ -126,6 +129,11 @@ defmodule SukhiMatrix.Client do
         {:ok, room_id} ->
           _ = Directory.name_new_room(room_alias, room_id, who.user_id)
           :ok = Directory.list_new_room(room_id, body["visibility"] == "public")
+
+          # the others are asked once the room is there; one that refuses is not an error of the room
+          for target <- remote,
+              do: Membership.invite(Self.default(), who.user_id, room_id, target)
+
           {200, %{"room_id" => room_id}}
 
         {:error, :unsupported_version} ->
@@ -146,28 +154,137 @@ defmodule SukhiMatrix.Client do
   defp preset(%{"visibility" => "public"}), do: "public_chat"
   defp preset(_), do: "private_chat"
 
-  @spec join(Auth.t(), String.t()) :: reply()
-  def join(%Auth{} = who, "!" <> _ = room_id) do
-    with {:ok, _} <- submit(room_id, member(who, who.user_id, "join")),
-         do: {200, %{"room_id" => room_id}}
+  @doc """
+  `POST /join/{roomIdOrAlias}`. A room one of our users is in is joined here;
+  any other is joined through the servers the caller gave (`server_name`),
+  the one that invited the user, and the room's own (`SukhiMatrix.Federation.Membership`).
+  An alias of another server is asked of that server.
+  """
+  @spec join(Auth.t(), String.t(), [String.t()]) :: reply()
+  def join(who, room_or_alias, servers \\ [])
+
+  def join(%Auth{} = who, "!" <> _ = room_id, servers) do
+    if resident?(room_id) do
+      with {:ok, _} <- submit(room_id, member(who, who.user_id, "join")),
+           do: {200, %{"room_id" => room_id}}
+    else
+      join_remote(
+        who,
+        room_id,
+        servers ++ invited_by(who.user_id, room_id) ++ [Self.domain(room_id)]
+      )
+    end
   end
 
-  def join(%Auth{} = who, "#" <> _ = room_alias) do
-    with {:ok, room_id} <- Directory.room_of(room_alias), do: join(who, room_id)
+  def join(%Auth{} = who, "#" <> _ = room_alias, servers) do
+    case Self.domain(room_alias) do
+      nil ->
+        error(400, "M_INVALID_PARAM", "Not a room alias")
+
+      domain ->
+        if Self.hosts?(domain) do
+          with {:ok, room_id} <- Directory.room_of(room_alias), do: join(who, room_id, servers)
+        else
+          case Query.directory(Self.default(), room_alias) do
+            {:ok, room_id, via} -> join(who, room_id, servers ++ via)
+            {:error, :not_found} -> error(404, "M_NOT_FOUND", "No room has that alias")
+            {:error, _} -> error(502, "M_UNKNOWN", "#{domain} could not be reached")
+          end
+        end
+    end
   end
 
-  def join(%Auth{}, _), do: error(400, "M_INVALID_PARAM", "Not a room ID or alias")
+  def join(%Auth{}, _, _), do: error(400, "M_INVALID_PARAM", "Not a room ID or alias")
+
+  # one of our users is joined: the room is ours to write in
+  defp resident?(room_id),
+    do: Store.room(room_id) != nil and Enum.any?(Store.joined_users(room_id), &Self.local_user?/1)
+
+  # the servers of whoever invited the user, for a room we only know by its invite
+  defp invited_by(user_id, room_id) do
+    case Store.state(room_id)[{"m.room.member", user_id}] do
+      %{"content" => %{"membership" => "invite"}, "sender" => sender} ->
+        List.wrap(Self.domain(sender))
+
+      _ ->
+        []
+    end
+  end
+
+  defp join_remote(who, room_id, servers) do
+    case Membership.join(Self.default(), who.user_id, room_id, servers, Profile.own(who)) do
+      {:ok, _} ->
+        {200, %{"room_id" => room_id}}
+
+      {:error, :no_servers} ->
+        error(404, "M_NOT_FOUND", "No server to join the room through")
+
+      {:error, {:status, status, %{"errcode" => code, "error" => message}}}
+      when status in 400..499 ->
+        error(403, code, message)
+
+      {:error, {:status, _, _}} ->
+        error(502, "M_UNKNOWN", "The room's server refused")
+
+      {:error, _} ->
+        error(502, "M_UNKNOWN", "The room could not be joined")
+    end
+  end
 
   @spec leave(Auth.t(), String.t()) :: reply()
   def leave(%Auth{} = who, room_id) do
-    with {:ok, _} <- submit(room_id, member(who, who.user_id, "leave")), do: {200, %{}}
+    if resident?(room_id) do
+      with {:ok, _} <- submit(room_id, member(who, who.user_id, "leave")), do: {200, %{}}
+    else
+      leave_remote(who, room_id)
+    end
+  end
+
+  # an invite we turn down, for a room we are not in
+  defp leave_remote(who, room_id) do
+    case invited_by(who.user_id, room_id) do
+      [server | _] ->
+        case Membership.leave(Self.default(), who.user_id, room_id, server) do
+          {:ok, _} -> {200, %{}}
+          {:error, _} -> error(502, "M_UNKNOWN", "#{server} could not be reached")
+        end
+
+      [] ->
+        error(404, "M_NOT_FOUND", "Unknown room")
+    end
   end
 
   @spec invite(Auth.t(), String.t(), map()) :: reply()
-  def invite(%Auth{} = who, room_id, body) do
-    with {:ok, [target]} <- local_users([body["user_id"]]),
-         {:ok, _} <- submit(room_id, member(who, target, "invite")),
-         do: {200, %{}}
+  def invite(%Auth{} = who, room_id, %{"user_id" => "@" <> _ = target}) do
+    cond do
+      Self.local_user?(target) ->
+        with {:ok, _} <- submit(room_id, member(who, target, "invite")), do: {200, %{}}
+
+      # a name of ours that no account can have
+      Self.hosts?(Self.domain(target)) ->
+        forbidden("No such user here")
+
+      true ->
+        invite_remote(who, room_id, target)
+    end
+  end
+
+  def invite(%Auth{}, _room_id, _body), do: error(400, "M_INVALID_PARAM", "user_id is required")
+
+  defp invite_remote(who, room_id, target) do
+    with :ok <- joined?(who, room_id) do
+      case Membership.invite(Self.default(), who.user_id, room_id, target) do
+        {:ok, _} -> {200, %{}}
+        other -> submit_result(other)
+      end
+    end
+  end
+
+  defp joined?(who, room_id) do
+    case joined_state(who, room_id) do
+      {:ok, _} -> :ok
+      reply -> reply
+    end
   end
 
   @spec joined_rooms(Auth.t()) :: reply()
@@ -197,16 +314,20 @@ defmodule SukhiMatrix.Client do
       }),
       do: forbidden("join_authorised_via_users_server is not a client's to set")
 
+  # an invite of someone of another server is asked of that server, not just written
+  def put_state(%Auth{} = who, room_id, "m.room.member", target, %{"membership" => "invite"})
+      when is_binary(target) do
+    if Self.local_user?(target),
+      do: set_state(who, room_id, "m.room.member", target, %{"membership" => "invite"}),
+      else: invite(who, room_id, %{"user_id" => target})
+  end
+
   def put_state(%Auth{} = who, room_id, type, state_key, content) do
     with :ok <- state_allowed(room_id, type, state_key, content),
          do: set_state(who, room_id, type, state_key, content)
   end
 
   # What the API asks of a state event, beyond the room's rules.
-  defp state_allowed(_room_id, "m.room.member", target, %{"membership" => "invite"}) do
-    with {:ok, _} <- local_users([target]), do: :ok
-  end
-
   defp state_allowed(room_id, "m.room.canonical_alias", "", content),
     do: Directory.check_canonical(room_id, content)
 
@@ -271,9 +392,26 @@ defmodule SukhiMatrix.Client do
       {:error, :not_found} -> error(404, "M_NOT_FOUND", "Unknown room")
       {:error, :forbidden} -> forbidden("The room's rules do not allow this event")
       {:error, :too_large} -> error(413, "M_TOO_LARGE", "The event is too large")
+      {:error, {:remote_refused, status, body}} -> remote_refused(status, body)
       {:error, _} -> error(500, "M_UNKNOWN", "The event could not be made")
     end
   end
+
+  defp submit_result({:error, :not_found}), do: error(404, "M_NOT_FOUND", "Unknown room")
+
+  defp submit_result({:error, :forbidden}),
+    do: forbidden("The room's rules do not allow this event")
+
+  defp submit_result({:error, {:remote_refused, status, body}}), do: remote_refused(status, body)
+
+  defp submit_result({:error, _}),
+    do: error(502, "M_UNKNOWN", "The other server could not be reached")
+
+  defp remote_refused(status, body) when status in 400..499,
+    do: error(403, "M_FORBIDDEN", "The other server refused: #{inspect(body["error"])}")
+
+  defp remote_refused(_status, _body),
+    do: error(502, "M_UNKNOWN", "The other server could not be reached")
 
   # ── reading a room ──────────────────────────────────────────────────────
 
@@ -586,10 +724,17 @@ defmodule SukhiMatrix.Client do
   # An invite, with what the room shows of itself to someone not yet in it.
   defp invited_rooms(invites) do
     Map.new(invites, fn {room_id, record} ->
+      # a room we are not in has only what the inviter sent with the invite
+      sent = get_in(record.pdu, ["unsigned", "invite_room_state"]) || []
+
       stripped =
         case Room.state(room_id) do
-          {:ok, state} -> for {{type, ""}, pdu} <- state, type in @invite_state, do: stripped(pdu)
-          _ -> []
+          {:ok, state} ->
+            kept = for {{type, ""}, pdu} <- state, type in @invite_state, do: stripped(pdu)
+            if kept == [], do: sent, else: kept
+
+          _ ->
+            sent
         end
 
       {room_id, %{"invite_state" => %{"events" => stripped ++ [stripped(record.pdu)]}}}
@@ -677,13 +822,16 @@ defmodule SukhiMatrix.Client do
       else: error(400, "M_INVALID_PARAM", "Too many invites at once")
   end
 
-  defp local_users(ids) when is_list(ids) do
-    if Enum.all?(ids, &(is_binary(&1) and SukhiMatrix.local_user?(&1))),
-      do: {:ok, ids},
-      else: forbidden("Only users of this server can be invited for now")
+  defp user_ids(ids) when is_list(ids) do
+    if Enum.all?(
+         ids,
+         &(is_binary(&1) and String.starts_with?(&1, "@") and Self.domain(&1) != nil)
+       ),
+       do: {:ok, ids},
+       else: error(400, "M_INVALID_PARAM", "invite must be a list of user IDs")
   end
 
-  defp local_users(_), do: error(400, "M_INVALID_PARAM", "invite must be a list of user IDs")
+  defp user_ids(_), do: error(400, "M_INVALID_PARAM", "invite must be a list of user IDs")
 
   defp string_or_nil(nil, _), do: :ok
   defp string_or_nil(s, _) when is_binary(s), do: :ok
