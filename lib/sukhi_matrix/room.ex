@@ -180,12 +180,13 @@ defmodule SukhiMatrix.Room do
 
   @doc """
   An event from another server, `origin`, already checked at the edge
-  (`SukhiMatrix.Federation.Receive.prepare/3`). `{:ok, :accepted | :soft_failed | :duplicate}`
+  (`SukhiMatrix.Federation.Receive.prepare/3`); `relay: true` sends it on to the room's other servers. `{:ok, :accepted | :soft_failed | :duplicate}`
   or `{:error, reason}`. See `SukhiMatrix.Federation.Receive.accept/3`.
   """
-  @spec accept(String.t(), map(), String.t(), String.t()) ::
+  @spec accept(String.t(), map(), String.t(), String.t(), keyword()) ::
           {:ok, atom()} | {:error, term()}
-  def accept(room_id, pdu, origin, me), do: call(room_id, {:accept, pdu, origin, me}, @long_ms)
+  def accept(room_id, pdu, origin, me, opts \\ []),
+    do: call(room_id, {:accept, pdu, origin, me, opts[:relay] || false}, @long_ms)
 
   @doc """
   Stop the room's process, if one is running, so the next call reads the
@@ -303,8 +304,8 @@ defmodule SukhiMatrix.Room do
      st, @idle_ms}
   end
 
-  def handle_call({:accept, pdu, origin, me}, _from, st) do
-    {reply, st} = SukhiMatrix.Federation.Receive.accept(st, pdu, origin, me)
+  def handle_call({:accept, pdu, origin, me, relay}, _from, st) do
+    {reply, st} = SukhiMatrix.Federation.Receive.accept(st, pdu, origin, me, relay)
     {:reply, reply, st, @idle_ms}
   end
 
@@ -336,10 +337,10 @@ defmodule SukhiMatrix.Room do
              group: group,
              txn: txn[pdu["event_id"]],
              state: if(is_binary(pdu["state_key"]), do: state),
-             extremities: [pdu["event_id"]]
+             extremities: [pdu["event_id"]],
+             also: SukhiMatrix.Federation.Outbox.plan(st.room_id, pdu, state, [])
            ) do
       st = redact(%{st | extremities: [pdu], state: state, group: group}, pdu)
-      SukhiMatrix.Federation.Outbox.sent(st.room_id, pdu, st.state, [])
       Wake.ring(listeners(st.state, pdu))
       {:reply, {:ok, pdu["event_id"]}, st, @idle_ms}
     else

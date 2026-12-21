@@ -288,6 +288,8 @@ defmodule SukhiMatrix.Store do
       given, `matrix_state` is made to match it
     * `:extremities`: the event IDs that are the room's forward extremities
       after it; when given, they replace the old ones
+    * `:also`: functions of the repo run in the same write (the outbox
+      rows and jobs for the event: `SukhiMatrix.Federation.Outbox.plan/4`)
   """
   @spec accept(String.t(), pdu(), keyword()) :: :ok | {:error, term()}
   def accept(room_id, pdu, opts \\ []) do
@@ -309,7 +311,9 @@ defmodule SukhiMatrix.Store do
 
     steps =
       [{:insert, {:event, event}}] ++
-        state_steps(room_id, opts[:state]) ++ extremity_steps(room_id, opts[:extremities])
+        state_steps(room_id, opts[:state]) ++
+        extremity_steps(room_id, opts[:extremities]) ++
+        for({fun, i} <- Enum.with_index(opts[:also] || []), do: {:run, {{:also, i}, fun}})
 
     write(steps)
   end

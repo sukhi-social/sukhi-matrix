@@ -23,7 +23,7 @@ defmodule SukhiMatrix.Federation.Receive do
   https://spec.matrix.org/v1.16/server-server-api/#checks-performed-on-receipt-of-a-pdu
   """
 
-  alias SukhiMatrix.Federation.{Check, Client, Self, StateRes}
+  alias SukhiMatrix.Federation.{Check, Client, Outbox, Self, StateRes}
   alias SukhiMatrix.{Room, Rules, Store, Wake}
   alias SukhiMatrix.Room.Events
 
@@ -46,10 +46,13 @@ defmodule SukhiMatrix.Federation.Receive do
   defp resident?(room_id), do: Enum.any?(Store.joined_users(room_id), &Self.local_user?/1)
 
   @doc "Take `pdu` (prepared) into the room whose process state is `st`."
-  @spec accept(map(), map(), String.t(), String.t()) :: {{:ok, atom()} | {:error, term()}, map()}
-  def accept(st, pdu, origin, me) do
+  @spec accept(map(), map(), String.t(), String.t(), boolean()) ::
+          {{:ok, atom()} | {:error, term()}, map()}
+  def accept(st, pdu, origin, me, relay \\ false) do
+    # only the event itself is sent on, not the ones fetched to take it in
+    st = Map.put(st, :relay, if(relay, do: {pdu["event_id"], origin}))
     {result, st, _budget} = process(st, pdu, origin, me, @budget)
-    {result, st}
+    {result, Map.delete(st, :relay)}
   end
 
   defp process(st, pdu, origin, me, budget) do
@@ -333,7 +336,8 @@ defmodule SukhiMatrix.Federation.Receive do
            Store.accept(st.room_id, pdu,
              group: group,
              state: if(changed?(st.state, current), do: current),
-             extremities: Enum.map(extremities, & &1["event_id"])
+             extremities: Enum.map(extremities, & &1["event_id"]),
+             also: relay(st, pdu, current)
            ) do
       st = Room.redact(%{st | extremities: extremities, state: current, group: nil}, pdu)
       st = if length(extremities) == 1, do: %{st | group: group}, else: st
@@ -343,6 +347,11 @@ defmodule SukhiMatrix.Federation.Receive do
       {:error, _} = error -> {error, st}
     end
   end
+
+  defp relay(%{relay: {id, origin}} = st, %{"event_id" => id} = pdu, state),
+    do: Outbox.plan(st.room_id, pdu, state, [origin])
+
+  defp relay(_st, _pdu, _state), do: []
 
   defp resolve_extremities(st, extremities, pdu, after_state) do
     ids = Enum.map(extremities, & &1["event_id"])

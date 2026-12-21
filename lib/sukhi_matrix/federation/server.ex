@@ -14,7 +14,7 @@ defmodule SukhiMatrix.Federation.Server do
   """
 
   alias Polyjuice.Util.RoomVersion
-  alias SukhiMatrix.Federation.{Auth, Check, Outbox, Receive, Self}
+  alias SukhiMatrix.Federation.{Auth, Check, Receive, Self}
   alias SukhiMatrix.{Pdu, Room, Rules, Store, Wake}
   alias SukhiMatrix.Client.Profile
   alias SukhiMatrix.Room.Events
@@ -197,8 +197,6 @@ defmodule SukhiMatrix.Federation.Server do
          {:ok, pdu, _version} <- prepared(me, room_id, body),
          :ok <- sent_by(pdu, origin, event_id, membership),
          {:ok, _} <- accepted(room_id, pdu, origin, me) do
-      {:ok, after_snap} = Room.snapshot(room_id)
-      Outbox.sent(room_id, pdu, after_snap.state, [origin])
       respond(membership, snap, pdu)
     end
   end
@@ -221,7 +219,8 @@ defmodule SukhiMatrix.Federation.Server do
   end
 
   defp accepted(room_id, pdu, origin, me) do
-    case Room.accept(room_id, pdu, origin, me) do
+    # a join or leave through us is told to the room's other servers by us
+    case Room.accept(room_id, pdu, origin, me, relay: true) do
       {:ok, _} = ok -> ok
       {:error, :rejected} -> error(403, "M_FORBIDDEN", "The room's rules do not allow this event")
       {:error, reason} -> error(400, "M_BAD_JSON", "Event refused: #{inspect(reason)}")

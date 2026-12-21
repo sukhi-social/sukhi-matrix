@@ -156,9 +156,11 @@ defmodule SukhiMatrix.Federation.MembershipTest do
                  "body" => "hi"
                })
 
+      assert [%{event_id: ^id}] = SukhiMatrix.Federation.Outbox.pending("remote.test")
+
       assert_enqueued(
         worker: SukhiMatrix.Federation.Sender,
-        args: %{"dest" => "remote.test", "event_id" => id}
+        args: %{"dest" => "remote.test", "origin" => "sukhi.social"}
       )
     end
 

@@ -5,7 +5,7 @@ defmodule SukhiMatrix.Federation.ServerTest do
   use Oban.Testing, repo: SukhiMatrix.Repo
 
   alias SukhiMatrix.FakeServer
-  alias SukhiMatrix.Federation.{Sender, Transport.Loopback}
+  alias SukhiMatrix.Federation.{Outbox, Sender, Transport.Loopback}
   alias SukhiMatrix.Room.Events
   alias SukhiMatrix.{Room, Store}
 
@@ -80,7 +80,10 @@ defmodule SukhiMatrix.Federation.ServerTest do
     receive do
       {:fed_request, _, request} -> sent_requests([request | acc])
     after
-      0 -> Enum.reverse(acc)
+      0 ->
+        acc
+        |> Enum.reverse()
+        |> Enum.filter(&String.starts_with?(&1.uri, "/_matrix/federation/v1/send"))
     end
   end
 
@@ -206,10 +209,9 @@ defmodule SukhiMatrix.Federation.ServerTest do
       second = FakeServer.start("second.test")
       {eve, %{status: 200}} = join(second, room_id, "@eve:second.test")
 
-      assert [%{args: %{"dest" => "remote.test", "event_id" => id}}] =
-               all_enqueued(worker: Sender)
-
+      assert [%{event_id: id, destination: "remote.test"}] = Outbox.pending("remote.test")
       assert id == eve["event_id"]
+      assert Outbox.pending("second.test") == []
     end
   end
 
@@ -335,38 +337,40 @@ defmodule SukhiMatrix.Federation.ServerTest do
       {:ok, join: join}
     end
 
-    test "a local event is queued for the other server and sent signed", %{
-      remote: remote,
-      room_id: room_id
-    } do
-      {:ok, event_id} =
+    @args %{"dest" => "remote.test", "origin" => "sukhi.social"}
+
+    defp say!(room_id, body) do
+      {:ok, id} =
         Room.submit(room_id, %{
           "type" => "m.room.message",
           "sender" => @alice,
-          "content" => %{"msgtype" => "m.text", "body" => "hello"}
+          "content" => %{"msgtype" => "m.text", "body" => body}
         })
 
-      assert [
-               %{
-                 args: %{
-                   "dest" => "remote.test",
-                   "event_id" => ^event_id,
-                   "origin" => "sukhi.social"
-                 }
-               } = job
-             ] =
-               all_enqueued(worker: Sender)
+      id
+    end
+
+    test "a local event is kept with its row and its job, and sent signed", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      event_id = say!(room_id, "hello")
+
+      assert [%{kind: "pdu", event_id: ^event_id, origin: "sukhi.social"}] =
+               Outbox.pending("remote.test")
+
+      assert [%{args: @args}] = all_enqueued(worker: Sender)
 
       FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => %{event_id => %{}}}} end)
-      assert :ok = perform_job(Sender, job.args)
+      assert :ok = perform_job(Sender, @args)
 
-      assert_received {:fed_request, "remote.test",
-                       %{method: "PUT", uri: "/_matrix/federation/v1/send/" <> _ = uri} = request}
-
+      assert [request] = sent_requests()
+      assert %{method: "PUT", uri: "/_matrix/federation/v1/send/" <> _ = uri} = request
       assert request.body["origin"] == "sukhi.social"
       assert [pdu] = request.body["pdus"]
       assert pdu["content"]["body"] == "hello"
       refute Map.has_key?(pdu, "event_id")
+      assert Outbox.pending("remote.test") == []
 
       # its header is checked against our published key, as the remote would
       {:ok, params} =
@@ -381,53 +385,143 @@ defmodule SukhiMatrix.Federation.ServerTest do
       assert params.destination == "remote.test"
     end
 
-    test "the same transaction is sent again after a failure", %{remote: remote, room_id: room_id} do
-      {:ok, event_id} =
-        Room.submit(room_id, %{
-          "type" => "m.room.message",
-          "sender" => @alice,
-          "content" => %{"msgtype" => "m.text", "body" => "x"}
-        })
-
-      args = %{
-        "dest" => "remote.test",
-        "event_id" => event_id,
-        "origin" => "sukhi.social",
-        "room_id" => room_id
-      }
-
-      FakeServer.set_handler(remote, fn _ -> {502, %{}} end)
-      assert {:error, {:status, 502}} = perform_job(Sender, args)
-      FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => %{}}} end)
-      assert :ok = perform_job(Sender, args)
-
-      uris = for %{uri: "/_matrix/federation/v1/send/" <> _ = uri} <- sent_requests(), do: uri
-      assert [first, second] = uris
-      assert first == second
+    test "there is one job waiting for a server, however many events", %{room_id: room_id} do
+      for n <- 1..3, do: say!(room_id, "m#{n}")
+      assert [_] = all_enqueued(worker: Sender)
+      assert length(Outbox.pending("remote.test")) == 3
     end
 
-    test "a server that refuses the event is not asked again", %{remote: remote, room_id: room_id} do
-      {:ok, event_id} =
-        Room.submit(room_id, %{
-          "type" => "m.room.message",
-          "sender" => @alice,
-          "content" => %{"msgtype" => "m.text", "body" => "x"}
-        })
+    test "events go in order, 50 to a transaction", %{remote: remote, room_id: room_id} do
+      ids = for n <- 1..60, do: say!(room_id, "m#{n}")
+      FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => %{}}} end)
 
-      args = %{
-        "dest" => "remote.test",
-        "event_id" => event_id,
-        "origin" => "sukhi.social",
-        "room_id" => room_id
-      }
+      assert :ok = perform_job(Sender, @args)
+
+      bodies =
+        for %{uri: "/_matrix/federation/v1/send/" <> _, body: body} <- sent_requests(),
+            do: body["pdus"]
+
+      assert [first, second] = bodies
+      assert length(first) == 50 and length(second) == 10
+      assert Enum.map(first ++ second, & &1["content"]["body"]) == for(n <- 1..60, do: "m#{n}")
+      assert length(ids) == 60
+      assert Outbox.pending("remote.test") == []
+    end
+
+    test "the same transaction is sent again after a failure, before anything else", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      say!(room_id, "first")
+      FakeServer.set_handler(remote, fn _ -> {502, %{}} end)
+      assert {:error, {:status, 502}} = perform_job(Sender, @args)
+
+      # something new is made while the first waits
+      say!(room_id, "second")
+      FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => %{}}} end)
+      assert :ok = perform_job(Sender, @args)
+
+      sent =
+        for %{uri: "/_matrix/federation/v1/send/" <> _ = uri, body: b} <- sent_requests(),
+            do: {uri, b["pdus"]}
+
+      assert [
+               {uri1, [%{"content" => %{"body" => "first"}}]},
+               {uri1_again, [%{"content" => %{"body" => "first"}}]},
+               {uri2, [%{"content" => %{"body" => "second"}}]}
+             ] = sent
+
+      assert uri1 == uri1_again
+      assert uri2 != uri1
+    end
+
+    test "a batch in flight keeps another job from sending past it", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      say!(room_id, "x")
+      assert {:ok, _txn, [_]} = Outbox.claim("sukhi.social", "remote.test")
+      assert :busy = Outbox.claim("sukhi.social", "remote.test")
+      assert {:snooze, 5} = perform_job(Sender, @args)
+
+      assert sent_requests()
+             |> Enum.filter(&String.starts_with?(&1.uri, "/_matrix/federation/v1/send")) == []
+
+      assert remote
+    end
+
+    test "a server that refuses an event, or a transaction, is not asked again", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      event_id = say!(room_id, "x")
 
       FakeServer.set_handler(remote, fn _ ->
         {200, %{"pdus" => %{event_id => %{"error" => "no"}}}}
       end)
 
-      assert {:cancel, :refused} = perform_job(Sender, args)
+      assert :ok = perform_job(Sender, @args)
+      assert Outbox.pending("remote.test") == []
+
+      say!(room_id, "y")
       FakeServer.set_handler(remote, fn _ -> {403, %{}} end)
-      assert {:cancel, {:status, 403}} = perform_job(Sender, args)
+      assert :ok = perform_job(Sender, @args)
+      assert Outbox.pending("remote.test") == []
+    end
+
+    test "a server that has not answered in the last try has what waits for it dropped", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      say!(room_id, "x")
+      FakeServer.set_handler(remote, fn _ -> {500, %{}} end)
+      assert {:error, _} = perform_job(Sender, @args, attempt: 19)
+      assert length(Outbox.pending("remote.test")) == 1
+      assert {:cancel, {:status, 500}} = perform_job(Sender, @args, attempt: 20)
+      assert Outbox.pending("remote.test") == []
+    end
+
+    test "ephemeral events go with the events and are not sent once they are stale", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      Outbox.edu(
+        "sukhi.social",
+        ["remote.test", "sukhi.social"],
+        "m.typing",
+        %{"room_id" => room_id, "user_id" => @alice, "typing" => true},
+        ttl_ms: 60_000
+      )
+
+      Outbox.edu("sukhi.social", ["remote.test"], "m.typing", %{"stale" => true}, ttl_ms: -1)
+      assert length(Outbox.pending("remote.test")) == 2
+
+      FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => %{}}} end)
+      assert :ok = perform_job(Sender, @args)
+
+      assert [
+               %{
+                 body: %{
+                   "pdus" => [],
+                   "edus" => [%{"edu_type" => "m.typing", "content" => %{"typing" => true}}]
+                 }
+               }
+             ] =
+               sent_requests()
+               |> Enum.filter(&String.starts_with?(&1.uri, "/_matrix/federation/v1/send"))
+    end
+
+    test "the event and its rows are one write: if the rows fail, there is no event", %{
+      remote: remote,
+      room_id: room_id
+    } do
+      msg = remote_event(remote, room_id, message("x"))
+
+      assert_raise RuntimeError, fn ->
+        Store.accept(room_id, msg, also: [fn _repo -> raise "the outbox is not writable" end])
+      end
+
+      assert Store.event(msg["event_id"]) == nil
     end
 
     test "backoff grows and stops growing" do
@@ -438,15 +532,9 @@ defmodule SukhiMatrix.Federation.ServerTest do
 
     test "nothing is queued for a room with only our own users" do
       {:ok, solo} = Room.create(@alice, version: @version)
-
-      {:ok, _} =
-        Room.submit(solo, %{
-          "type" => "m.room.message",
-          "sender" => @alice,
-          "content" => %{"msgtype" => "m.text", "body" => "x"}
-        })
-
-      refute_enqueued(worker: Sender, args: %{"room_id" => solo})
+      before = length(Outbox.pending("remote.test"))
+      say!(solo, "x")
+      assert length(Outbox.pending("remote.test")) == before
     end
   end
 end
