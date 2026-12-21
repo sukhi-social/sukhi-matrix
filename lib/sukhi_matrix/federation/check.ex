@@ -120,6 +120,25 @@ defmodule SukhiMatrix.Federation.Check do
     end
   end
 
+  @doc """
+  Is each of `events` (checked already, `by_id` has them all) allowed by the
+  state its own `auth_events` make, the room's create event added (from room
+  version 12 no event names it)?
+  """
+  @spec authorised([map()], %{String.t() => map()}, map()) :: :ok | {:error, :auth_failed}
+  def authorised(events, by_id, create) do
+    Enum.reduce_while(events, :ok, fn ev, :ok ->
+      auth = for id <- ev["auth_events"], found = by_id[id], do: found
+      state = SukhiMatrix.Rules.state_of(auth) |> Map.put_new({"m.room.create", ""}, create)
+
+      cond do
+        ev["type"] == "m.room.create" -> {:cont, :ok}
+        SukhiMatrix.Rules.check(ev, state) == :allowed -> {:cont, :ok}
+        true -> {:halt, {:error, :auth_failed}}
+      end
+    end)
+  end
+
   defp hash(version, pdu) do
     bare = Map.drop(pdu, ["event_id", "hashes", "signatures", "unsigned"])
 

@@ -64,8 +64,8 @@ defmodule SukhiMatrix.Federation.Receive do
         with {:ok, auth} <- auth_events(st, pdu, origin, me, 8),
              :ok <- auth_shape(st, pdu, auth),
              :allowed <- rules(pdu, auth_state(st, auth)),
-             {:ok, st, budget} <- prev_events(st, pdu, origin, me, budget - 1),
-             {:ok, before} <- state_before(st, pdu),
+             {:ok, st, budget, gap} <- prev_events(st, pdu, origin, me, budget - 1),
+             {:ok, before} <- state_before(st, pdu, gap),
              :allowed <- rules(pdu, before) do
           {result, st} = store(st, pdu, before)
           {result, st, budget}
@@ -170,14 +170,63 @@ defmodule SukhiMatrix.Federation.Receive do
     missing = missing(prev)
 
     if missing == [] do
-      {:ok, st, budget}
+      {:ok, st, budget, %{}}
     else
       {st, budget} = fetch_missing(st, pdu, missing, origin, me, budget)
 
       case missing(prev) do
-        [] -> {:ok, st, budget}
-        _ -> {:error, :missing_prev_events, st, budget}
+        [] ->
+          {:ok, st, budget, %{}}
+
+        still ->
+          # more than get_missing_events reaches: the state after each, from the origin
+          case gap_states(st, still, origin, me) do
+            {:ok, gap} -> {:ok, st, budget, gap}
+            {:error, _} -> {:error, :missing_prev_events, st, budget}
+          end
       end
+    end
+  end
+
+  # `GET /state` at each prev event we cannot reach: its state and what
+  # authorises it, checked as a join's state is, the events new to us kept
+  # as outliers. At most `@gap_events` events in all.
+  @gap_events 5_000
+  @max_gaps 5
+
+  defp gap_states(_st, missing, _origin, _me) when length(missing) > @max_gaps,
+    do: {:error, :too_many_gaps}
+
+  defp gap_states(st, missing, origin, me) do
+    Enum.reduce_while(missing, {:ok, %{}}, fn id, {:ok, acc} ->
+      case state_after(st, id, origin, me) do
+        {:ok, state} -> {:cont, {:ok, Map.put(acc, id, state)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp state_after(st, id, origin, me) do
+    path = "/_matrix/federation/v1/state/" <> Client.seg(st.room_id)
+
+    with {:ok, %{"pdus" => pdus, "auth_chain" => chain}} when is_list(pdus) and is_list(chain) <-
+           Client.get(me, origin, path, %{"event_id" => id}),
+         true <- length(pdus) + length(chain) <= @gap_events || {:error, :too_large},
+         state_checked = Enum.map(pdus, &check_wire(st, me, &1)),
+         chain_checked = Enum.map(chain, &check_wire(st, me, &1)),
+         true <-
+           Enum.all?(state_checked ++ chain_checked, &match?({:ok, _}, &1)) ||
+             {:error, :bad_event_in_state},
+         state_events = for({:ok, e} <- state_checked, do: e),
+         events = state_events ++ for({:ok, e} <- chain_checked, do: e),
+         state = Rules.state_of(Enum.filter(state_events, &is_binary(&1["state_key"]))),
+         %{} = create <- state[{"m.room.create", ""}] || {:error, :no_create_event},
+         :ok <- Check.authorised(events, Map.new(events, &{&1["event_id"], &1}), create) do
+      Store.put_outliers(st.room_id, events)
+      {:ok, state}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :bad_state_response}
     end
   end
 
@@ -223,21 +272,22 @@ defmodule SukhiMatrix.Federation.Receive do
 
   # The state of the room before `pdu`: the room's state now, if `pdu` follows
   # all of the extremities; else what its `prev_events` leave, resolved.
-  defp state_before(st, pdu) do
+  defp state_before(st, pdu, gap) do
     prev = pdu["prev_events"]
 
-    if Enum.sort(prev) == Enum.sort(Enum.map(st.extremities, & &1["event_id"])) do
+    if gap == %{} and Enum.sort(prev) == Enum.sort(Enum.map(st.extremities, & &1["event_id"])) do
       {:ok, st.state}
     else
-      with {:ok, states} <- prev_states(st, prev), do: StateRes.resolve(st.version, states)
+      with {:ok, states} <- prev_states(st, prev, gap), do: StateRes.resolve(st.version, states)
     end
   end
 
-  defp prev_states(st, ids) do
+  # `gap`: the states fetched for prev events we do not have
+  defp prev_states(st, ids, gap) do
     records = Map.new(Store.events(ids), &{&1.event_id, &1})
 
     Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, acc} ->
-      case state_of_event(st, records[id]) do
+      case gap[id] || state_of_event(st, records[id]) do
         nil -> {:halt, {:error, :unknown_state_at_prev_event}}
         state -> {:cont, {:ok, [state | acc]}}
       end

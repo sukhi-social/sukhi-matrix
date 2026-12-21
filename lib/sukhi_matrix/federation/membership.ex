@@ -119,7 +119,7 @@ defmodule SukhiMatrix.Federation.Membership do
          by_id = Map.new(events, &{&1["event_id"], &1}),
          state_map = Rules.state_of(Enum.filter(state_events, &is_binary(&1["state_key"]))),
          {:ok, create} <- create(state_map, version, room_id),
-         :ok <- authorised(events, by_id, create),
+         :ok <- Check.authorised(events, by_id, create),
          :allowed <- Rules.check(join, state_map) do
       {:ok, state_map, events}
     else
@@ -140,19 +140,6 @@ defmodule SukhiMatrix.Federation.Membership do
       _ ->
         {:error, :no_create_event}
     end
-  end
-
-  defp authorised(events, by_id, create) do
-    Enum.reduce_while(events, :ok, fn ev, :ok ->
-      auth = for id <- ev["auth_events"], found = by_id[id], do: found
-      state = Rules.state_of(auth) |> Map.put_new({"m.room.create", ""}, create)
-
-      cond do
-        ev["type"] == "m.room.create" -> {:cont, :ok}
-        Rules.check(ev, state) == :allowed -> {:cont, :ok}
-        true -> {:halt, {:error, :auth_failed}}
-      end
-    end)
   end
 
   defp keep(room_id, version, join, state_map, pool) do

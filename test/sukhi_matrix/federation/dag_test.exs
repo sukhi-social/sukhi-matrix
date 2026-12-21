@@ -248,6 +248,109 @@ defmodule SukhiMatrix.Federation.DagTest do
     end
   end
 
+  describe "a gap that get_missing_events does not cover" do
+    setup do
+      File.exists?(@sara_bin) ||
+        System.cmd("sh", [Path.expand("../../../sara/matrix/runtime/cc.sh", __DIR__)],
+          stderr_to_stdout: true
+        )
+
+      start_supervised!({Sara, bin: @sara_bin})
+      :ok
+    end
+
+    test "is filled with the state after the prev event, taken from the server", %{
+      remote: remote,
+      room_id: room_id,
+      join: join
+    } do
+      pl = Store.state(room_id)[{"m.room.power_levels", ""}]["content"]
+
+      {:ok, base_id} =
+        alice(room_id, %{
+          "type" => "m.room.power_levels",
+          "state_key" => "",
+          "content" => put_in(pl, ["users", @mallory], 50)
+        })
+
+      base = Store.event(base_id).pdu
+
+      topic =
+        remote_event(
+          remote,
+          room_id,
+          %{
+            "type" => "m.room.topic",
+            "state_key" => "",
+            "content" => %{"topic" => "from the gap"}
+          },
+          base
+        )
+
+      msg = remote_event(remote, room_id, say("after the gap"), topic)
+
+      FakeServer.set_handler(remote, fn
+        %{uri: "/_matrix/federation/v1/get_missing_events/" <> _} ->
+          {200, %{"events" => []}}
+
+        %{uri: "/_matrix/federation/v1/state/" <> _ = uri} ->
+          assert uri =~ URI.encode_www_form(topic["event_id"])
+          state = Map.values(Store.state(room_id)) ++ [topic]
+          {200, %{"pdus" => Enum.map(state, &Server.wire/1), "auth_chain" => []}}
+      end)
+
+      assert send_pdus(remote, [msg]) == %{msg["event_id"] => %{}}
+      assert Store.event(topic["event_id"]).kind == "outlier"
+      assert Store.event(msg["event_id"]).kind == "timeline"
+      assert Store.state(room_id)[{"m.room.topic", ""}]["content"]["topic"] == "from the gap"
+
+      assert Enum.sort(Enum.map(Store.extremities(room_id), & &1.event_id)) ==
+               Enum.sort([base_id, msg["event_id"]])
+
+      assert join
+    end
+
+    test "a state that is not authorised, or a server that gives none, leaves the event out", %{
+      remote: remote,
+      room_id: room_id,
+      join: join
+    } do
+      topic =
+        remote_event(
+          remote,
+          room_id,
+          %{"type" => "m.room.topic", "state_key" => "", "content" => %{"topic" => "x"}},
+          join
+        )
+
+      msg = remote_event(remote, room_id, say("after"), topic)
+
+      FakeServer.set_handler(remote, fn
+        %{uri: "/_matrix/federation/v1/get_missing_events/" <> _} -> {200, %{"events" => []}}
+        _ -> {404, %{}}
+      end)
+
+      assert %{"error" => error} = send_pdus(remote, [msg])[msg["event_id"]]
+      assert error =~ "missing_prev_events"
+
+      # mallory has no power to set a topic: the state the server gives is not authorised
+      FakeServer.set_handler(remote, fn
+        %{uri: "/_matrix/federation/v1/get_missing_events/" <> _} ->
+          {200, %{"events" => []}}
+
+        _ ->
+          {200,
+           %{
+             "pdus" => Enum.map(Map.values(Store.state(room_id)) ++ [topic], &Server.wire/1),
+             "auth_chain" => []
+           }}
+      end)
+
+      assert %{"error" => _} = send_pdus(remote, [msg])[msg["event_id"]]
+      assert Store.event(msg["event_id"]) == nil
+    end
+  end
+
   describe "a server leaves" do
     test "make_leave and send_leave take its user out", %{remote: remote, room_id: room_id} do
       conn =
