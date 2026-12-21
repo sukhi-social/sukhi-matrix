@@ -84,6 +84,22 @@ defmodule SukhiMatrix.Federation.TransportTest do
              })
   end
 
+  test "an answer past the limit is empty, and is not read to its end" do
+    Req.Test.stub(SukhiMatrix.Federation, fn conn ->
+      Plug.Conn.send_resp(conn, 200, String.duplicate("a", 51 * 1024 * 1024))
+    end)
+
+    assert {:ok, %{status: 200, body: %{}}} =
+             Http.deliver(%{
+               method: "GET",
+               uri: "/x",
+               headers: [],
+               body: :none,
+               origin: "a",
+               destination: "192.0.2.7"
+             })
+  end
+
   describe "our own network" do
     setup do
       Application.put_env(:sukhi_matrix, :federation_allow_private, false)
@@ -121,6 +137,23 @@ defmodule SukhiMatrix.Federation.TransportTest do
       refute Http.private?({8, 8, 8, 8})
       refute Http.private?({172, 32, 0, 1})
       refute Http.private?({0x2001, 0xDB8, 0, 0, 0, 0, 0, 1})
+    end
+
+    test "nor by an address that stands for one" do
+      for ip <- [
+            {198, 18, 0, 1},
+            {192, 0, 0, 8},
+            {224, 0, 0, 1},
+            {255, 255, 255, 255},
+            {0xFF02, 0, 0, 0, 0, 0, 0, 1},
+            # 6to4 and NAT64 of 10.0.0.1
+            {0x2002, 0x0A00, 0x0001, 0, 0, 0, 0, 1},
+            {0x64, 0xFF9B, 0, 0, 0, 0, 0x0A00, 0x0001}
+          ] do
+        assert Http.private?(ip), inspect(ip)
+      end
+
+      refute Http.private?({0x2002, 0x0808, 0x0808, 0, 0, 0, 0, 1})
     end
   end
 end

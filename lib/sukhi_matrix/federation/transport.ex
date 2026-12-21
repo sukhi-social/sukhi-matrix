@@ -91,12 +91,14 @@ defmodule SukhiMatrix.Federation.Transport.Http do
 
   @timeout_ms 10_000
   @max_body 50 * 1024 * 1024
+  @max_well_known 64 * 1024
 
   @impl true
   def deliver(request) do
     with {:ok, base} <- base_url(request.destination),
-         :ok <- allowed(base) do
-      url = base <> request.uri
+         {:ok, pin} <- allowed(base) do
+      {url, connect} = pinned(base, pin)
+      url = url <> request.uri
 
       options =
         [
@@ -107,12 +109,15 @@ defmodule SukhiMatrix.Federation.Transport.Http do
           retry: false,
           receive_timeout: @timeout_ms,
           max_redirects: 0,
-          decode_body: false
-        ] ++ body(request.body) ++ Application.get_env(:sukhi_matrix, :federation_req_options, [])
+          decode_body: false,
+          into: bounded(@max_body)
+        ] ++
+          connect ++
+          body(request.body) ++ Application.get_env(:sukhi_matrix, :federation_req_options, [])
 
       case Req.request(options) do
-        {:ok, %Req.Response{status: status, body: body}} ->
-          {:ok, %{status: status, body: decode(body)}}
+        {:ok, %Req.Response{status: status} = response} ->
+          {:ok, %{status: status, body: decode(collected(response))}}
 
         {:error, reason} ->
           {:error, reason}
@@ -120,10 +125,41 @@ defmodule SukhiMatrix.Federation.Transport.Http do
     end
   end
 
+  # The address that was checked is the one connected to: the name is asked
+  # again by nobody (a second answer could be a private address). The name
+  # stays the Host, the SNI and the name the certificate is checked for.
+  defp pinned(base, nil), do: {base, []}
+
+  defp pinned(base, ip) do
+    uri = URI.parse(base)
+
+    {"https://" <> host_port(ip |> :inet.ntoa() |> to_string(), uri.port),
+     [connect_options: [hostname: uri.host]]}
+  end
+
+  # The body is kept as it arrives, and the download stops past `limit`.
+  defp bounded(limit) do
+    fn {:data, data}, {req, resp} ->
+      so_far = Req.Response.get_private(resp, :body, "")
+
+      if byte_size(so_far) + byte_size(data) > limit do
+        {:halt, {req, Req.Response.put_private(resp, :too_large, true)}}
+      else
+        {:cont, {req, Req.Response.put_private(resp, :body, so_far <> data)}}
+      end
+    end
+  end
+
+  defp collected(response) do
+    if Req.Response.get_private(response, :too_large, false),
+      do: :too_large,
+      else: Req.Response.get_private(response, :body, "")
+  end
+
   defp body(:none), do: []
   defp body(content), do: [json: content]
 
-  defp decode(body) when is_binary(body) and byte_size(body) <= @max_body do
+  defp decode(body) when is_binary(body) do
     case JSON.decode(body) do
       {:ok, json} -> json
       _ -> %{}
@@ -156,12 +192,16 @@ defmodule SukhiMatrix.Federation.Transport.Http do
         redirect: false,
         retry: false,
         receive_timeout: @timeout_ms,
-        decode_body: false
+        decode_body: false,
+        into: bounded(@max_well_known)
       ] ++
         Application.get_env(:sukhi_matrix, :federation_req_options, [])
 
-    with :ok <- allowed("https://" <> host),
-         {:ok, %Req.Response{status: 200, body: body}} when is_binary(body) <- Req.get(opts),
+    with {:ok, pin} <- allowed("https://" <> host),
+         {url, connect} = pinned("https://" <> host, pin),
+         opts = Keyword.put(opts, :url, url <> "/.well-known/matrix/server") ++ connect,
+         {:ok, %Req.Response{status: 200} = response} <- Req.get(opts),
+         body when is_binary(body) <- collected(response),
          {:ok, %{"m.server" => delegated}} when is_binary(delegated) <- JSON.decode(body),
          {dhost, dport} when dhost != "" <- split(delegated) do
       {:ok, "https://" <> host_port(dhost, dport || 8448)}
@@ -200,9 +240,11 @@ defmodule SukhiMatrix.Federation.Transport.Http do
 
   defp literal_ip?(host), do: match?({:ok, _}, :inet.parse_address(String.to_charlist(host)))
 
+  # `{:ok, ip}`: the address to connect to (nil: the name may be used as it
+  # is, an IP literal or a network of our own)
   defp allowed(base) do
     if Application.get_env(:sukhi_matrix, :federation_allow_private, false) do
-      :ok
+      {:ok, nil}
     else
       host =
         base
@@ -211,7 +253,7 @@ defmodule SukhiMatrix.Federation.Transport.Http do
         |> String.trim_leading("[")
         |> String.trim_trailing("]")
 
-      addresses(host) |> check_addresses()
+      host |> addresses() |> check_addresses(literal_ip?(host))
     end
   end
 
@@ -239,10 +281,15 @@ defmodule SukhiMatrix.Federation.Transport.Http do
     end
   end
 
-  defp check_addresses([]), do: {:error, :unresolvable}
+  defp check_addresses([], _literal), do: {:error, :unresolvable}
 
-  defp check_addresses(ips),
-    do: if(Enum.any?(ips, &private?/1), do: {:error, :private_address}, else: :ok)
+  defp check_addresses([ip | _] = ips, literal) do
+    cond do
+      Enum.any?(ips, &private?/1) -> {:error, :private_address}
+      literal -> {:ok, nil}
+      true -> {:ok, ip}
+    end
+  end
 
   @doc false
   def private?({127, _, _, _}), do: true
@@ -252,13 +299,25 @@ defmodule SukhiMatrix.Federation.Transport.Http do
   def private?({169, 254, _, _}), do: true
   def private?({100, b, _, _}) when b in 64..127, do: true
   def private?({0, _, _, _}), do: true
+  # shared with nobody: benchmarking, IETF protocol assignments, multicast, reserved, broadcast
+  def private?({198, b, _, _}) when b in 18..19, do: true
+  def private?({192, 0, 0, _}), do: true
+  def private?({a, _, _, _}) when a >= 224, do: true
   def private?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
   def private?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
   def private?({a, _, _, _, _, _, _, _}) when a in 0xFC00..0xFDFF, do: true
   def private?({a, _, _, _, _, _, _, _}) when a in 0xFE80..0xFEBF, do: true
 
+  # multicast, 6to4 (an IPv4 address inside), NAT64 (likewise), Teredo
+  def private?({a, _, _, _, _, _, _, _}) when a in 0xFF00..0xFFFF, do: true
+  def private?({0x2002, hi, lo, _, _, _, _, _}), do: private?(v4(hi, lo))
+  def private?({0x64, 0xFF9B, 0, 0, 0, 0, hi, lo}), do: private?(v4(hi, lo))
+  def private?({0x2001, 0, _, _, _, _, _, _}), do: true
+
   def private?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}),
     do: private?({div(hi, 256), rem(hi, 256), div(lo, 256), rem(lo, 256)})
 
   def private?(_), do: false
+
+  defp v4(hi, lo), do: {div(hi, 256), rem(hi, 256), div(lo, 256), rem(lo, 256)}
 end
