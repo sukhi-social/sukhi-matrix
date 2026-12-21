@@ -212,7 +212,7 @@ defmodule SukhiMatrix.AppServiceTest do
   end
 
   describe "who is calling" do
-    test "the as_token is its service, in a header or in the query; it is not asked of sukhi" do
+    test "the as_token is its service, in a header; the query only when asked for" do
       Req.Test.stub(SukhiMatrix.Auth, fn _ -> flunk("sukhi was asked about an as_token") end)
 
       assert {:ok, %Auth{user_id: @loka, appservice: "loka"}} =
@@ -220,6 +220,13 @@ defmodule SukhiMatrix.AppServiceTest do
                  conn(:get, "/")
                  |> Plug.Conn.put_req_header("authorization", "Bearer " <> @as_token)
                )
+
+      # a token in the query is no token at all
+      assert {:error, 401, %{"errcode" => "M_MISSING_TOKEN"}} =
+               Auth.authenticate(conn(:get, "/?access_token=" <> @as_token))
+
+      Application.put_env(:sukhi_matrix, :appservice_query_token, true)
+      on_exit(fn -> Application.delete_env(:sukhi_matrix, :appservice_query_token) end)
 
       assert {:ok, %Auth{user_id: @loka}} =
                Auth.authenticate(conn(:get, "/?access_token=" <> @as_token))

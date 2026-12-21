@@ -57,6 +57,20 @@ defmodule SukhiMatrix.LimitsTest do
     assert {400, _} = Directory.put_alias(@alice, "#two:sukhi.social", body)
   end
 
+  test "uploads at once cannot each pass the file limit" do
+    limit(media_bytes_per_user: 10)
+
+    results =
+      1..6
+      |> Task.async_stream(
+        fn _ -> Media.store(@alice.user_id, "123456", "text/plain", nil) end,
+        ordered: false
+      )
+      |> Enum.map(fn {:ok, r} -> r end)
+
+    assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+  end
+
   test "files, account data and push rules have a limit" do
     limit(media_bytes_per_user: 10, account_data_per_user: 1, push_rules_bytes: 10)
 

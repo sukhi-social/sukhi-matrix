@@ -50,6 +50,12 @@ config :sukhi_matrix, oidc: oidc
 # (docs/MIGRATION.md, "Application services").
 config :sukhi_matrix, appservice_dir: System.get_env("MATRIX_APPSERVICE_DIR")
 
+# The spec has an application service send its token in a header. The old
+# `?access_token=` is for one that cannot; a URL is logged by proxies.
+if System.get_env("MATRIX_APPSERVICE_QUERY_TOKEN") == "1" do
+  config :sukhi_matrix, appservice_query_token: true
+end
+
 # Development only: let a registration's url be http.
 if config_env() == :dev and System.get_env("MATRIX_ALLOW_HTTP_APPSERVICE") == "1" do
   config :sukhi_matrix, allow_http_appservice: true

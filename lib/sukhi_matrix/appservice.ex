@@ -6,7 +6,8 @@ defmodule SukhiMatrix.AppService do
   else, and talks to us over https with two tokens.
 
     * `as_token`: the service calls us (`/_matrix/client/...`) with it, as
-      `Authorization: Bearer` or `?access_token=`, and `?user_id=` to act as
+      `Authorization: Bearer` (`?access_token=` only with
+      `MATRIX_APPSERVICE_QUERY_TOKEN=1`: a URL is logged), and `?user_id=` to act as
       one of its users. It is checked here and never goes to sukhi
       (`SukhiMatrix.Auth` asks `authenticate/1` first).
     * `hs_token`: we call the service (`SukhiMatrix.AppService.Client`) with it,
@@ -151,9 +152,12 @@ defmodule SukhiMatrix.AppService do
   defp token(conn) do
     case Plug.Conn.get_req_header(conn, "authorization") do
       ["Bearer " <> t | _] when t != "" -> String.trim(t)
-      _ -> Plug.Conn.fetch_query_params(conn).query_params["access_token"]
+      # a URL ends up in logs; only a service that cannot send a header is let
+      _ -> if query_token?(), do: Plug.Conn.fetch_query_params(conn).query_params["access_token"]
     end
   end
+
+  defp query_token?, do: Application.get_env(:sukhi_matrix, :appservice_query_token, false)
 
   # `?user_id=` is one of the service's users; none is the service's own user
   defp masquerade(reg, param) when param in [nil, ""] do

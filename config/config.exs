@@ -21,6 +21,8 @@ if config_env() == :test do
   config :sukhi_matrix, federation_transport: SukhiMatrix.Federation.Transport.Loopback
   config :sukhi_matrix, federation_req_options: [plug: {Req.Test, SukhiMatrix.Federation}]
   config :sukhi_matrix, federation_allow_private: true
+  # each test has its own sukhi: nothing is kept between requests
+  config :sukhi_matrix, introspection_ttl_ms: 0
   config :sukhi_matrix, req_options: [plug: {Req.Test, SukhiMatrix.Auth}]
   config :sukhi_matrix, appservice_req_options: [plug: {Req.Test, SukhiMatrix.AppService}]
 end

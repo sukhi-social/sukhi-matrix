@@ -475,6 +475,7 @@ defmodule SukhiMatrix.Plug do
 
       user_id ->
         :ok = Keys.device_gone(user_id, device_id)
+        :ok = Auth.Issuer.forget_tokens()
         {200, %{}}
     end
   end
