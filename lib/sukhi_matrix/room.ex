@@ -195,11 +195,30 @@ defmodule SukhiMatrix.Room do
   @spec forget(String.t()) :: :ok
   def forget(room_id) do
     case Registry.lookup(@registry, room_id) do
-      [{pid, _}] -> _ = DynamicSupervisor.terminate_child(@supervisor, pid)
-      [] -> :ok
+      [{pid, _}] ->
+        _ = DynamicSupervisor.terminate_child(@supervisor, pid)
+        wait_unregistered(room_id, 100)
+
+      [] ->
+        :ok
     end
 
     :ok
+  end
+
+  # The registry forgets a process a moment after it died; a call in that
+  # moment would find the dead one.
+  defp wait_unregistered(_room_id, 0), do: :ok
+
+  defp wait_unregistered(room_id, tries) do
+    case Registry.lookup(@registry, room_id) do
+      [] ->
+        :ok
+
+      _ ->
+        Process.sleep(1)
+        wait_unregistered(room_id, tries - 1)
+    end
   end
 
   @doc "The room's current state, as its process holds it."
