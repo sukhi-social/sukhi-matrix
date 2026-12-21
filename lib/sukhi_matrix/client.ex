@@ -20,7 +20,7 @@ defmodule SukhiMatrix.Client do
   """
 
   alias SukhiMatrix.{History, Limits, Repo, Room, Store, Wake}
-  alias SukhiMatrix.Federation.{Membership, Query, Self}
+  alias SukhiMatrix.Federation.{Backfill, Membership, Query, Self}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Auth.Issuer
   alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Profile}
@@ -456,26 +456,105 @@ defmodule SukhiMatrix.Client do
   """
   @spec messages(Auth.t(), String.t(), map()) :: reply()
   def messages(%Auth{} = who, room_id, query) do
-    with {:ok, _state} <- joined_state(who, room_id),
-         {:ok, from} <- token(query["from"]),
+    with {:ok, state} <- joined_state(who, room_id),
+         {:ok, from} <- page_token(query["from"]),
          {:ok, limit} <- limit(query["limit"]),
          {:ok, dir} <- dir(query["dir"]) do
-      chunk =
-        case dir do
-          "b" -> Store.events_before(room_id, from, limit)
-          "f" -> Store.events_after([room_id], from, limit)
+      case {dir, from} do
+        {"b", {:history, depth}} ->
+          history_page(who, room_id, state, depth, limit)
+
+        {"f", {:history, _}} ->
+          error(400, "M_INVALID_PARAM", "History cannot be read forwards")
+
+        {_, {:id, from}} ->
+          stream_page(who, room_id, from, limit, dir)
+      end
+    end
+  end
+
+  defp stream_page(who, room_id, from, limit, dir) do
+    chunk =
+      case dir do
+        "b" -> Store.events_before(room_id, from, limit)
+        "f" -> Store.events_after([room_id], from, limit)
+      end
+
+    seen = History.visible(chunk, room_id, who.user_id)
+
+    body = %{
+      "chunk" => Enum.map(seen, &client_event(&1, who)),
+      "start" => from || start_of(chunk)
+    }
+
+    body =
+      cond do
+        length(chunk) == limit -> Map.put(body, "end", List.last(chunk).id)
+        dir == "b" -> older_token(body, room_id)
+        true -> body
+      end
+
+    {200, body}
+  end
+
+  # The stream ends at the oldest event we keep; if that is not the room's
+  # first event, older ones may be asked of other servers (`d<depth>`).
+  defp older_token(body, room_id) do
+    case Store.timeline_min_depth(room_id) do
+      depth when is_integer(depth) and depth > 1 -> Map.put(body, "end", "d#{depth}")
+      _ -> body
+    end
+  end
+
+  # Events before the stream, by depth: what we hold as history, and, if that
+  # is short, what the room's other servers give (`SukhiMatrix.Federation.Backfill`).
+  # They are read as the room's visibility is now: shared or world readable,
+  # since an event before we joined belongs to no membership of the user's.
+  defp history_page(who, room_id, state, depth, limit) do
+    if visibility(state) in ["shared", "world_readable"] do
+      records = Store.history_before(room_id, depth, limit)
+
+      records =
+        if length(records) < limit do
+          _ = Backfill.run(Self.default(), room_id, limit)
+          Store.history_before(room_id, depth, limit)
+        else
+          records
         end
 
-      seen = History.visible(chunk, room_id, who.user_id)
+      body = %{"chunk" => Enum.map(records, &client_event(&1, who)), "start" => "d#{depth}"}
 
-      body = %{
-        "chunk" => Enum.map(seen, &client_event(&1, who)),
-        "start" => from || start_of(chunk)
-      }
+      case records do
+        [] ->
+          {200, body}
 
-      body = if length(chunk) == limit, do: Map.put(body, "end", List.last(chunk).id), else: body
-      {200, body}
+        _ ->
+          oldest = records |> List.last() |> Map.fetch!(:depth)
+          {200, if(oldest > 1, do: Map.put(body, "end", "d#{oldest}"), else: body)}
+      end
+    else
+      {200, %{"chunk" => [], "start" => "d#{depth}"}}
     end
+  end
+
+  defp visibility(state),
+    do:
+      get_in(state, [{"m.room.history_visibility", ""}, "content", "history_visibility"]) ||
+        "shared"
+
+  # `d<depth>` names the place below the stream; any other is a record ID
+  defp page_token("d" <> depth) when depth != "" do
+    case Integer.parse(depth) do
+      {n, ""} when n > 0 -> {:ok, {:history, n}}
+      # a record ID that begins with d
+      _ -> page_id("d" <> depth)
+    end
+  end
+
+  defp page_token(t), do: page_id(t)
+
+  defp page_id(t) do
+    with {:ok, id} <- token(t), do: {:ok, {:id, id}}
   end
 
   # A first page has no `from`: its start is where the page begins, so

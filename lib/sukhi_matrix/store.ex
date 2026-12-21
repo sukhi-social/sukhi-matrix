@@ -475,24 +475,74 @@ defmodule SukhiMatrix.Store do
     end
   end
 
-  @doc "Forget the room's history that was fetched from other servers: it can be fetched again. How many went."
-  @spec drop_history(String.t()) :: non_neg_integer()
-  def drop_history(room_id) do
+  @doc """
+  Forget the room's history that was fetched from other servers: it can be
+  fetched again. With `before_ms` only what was fetched before that time
+  (the record ID is a UUIDv7: it holds the time). How many went.
+  """
+  @spec drop_history(String.t(), integer() | nil) :: non_neg_integer()
+  def drop_history(room_id, before_ms \\ nil) do
+    q = from(e in Event, where: e.room_id == ^room_id and e.kind == "history")
+    q = if before_ms, do: where(q, [e], e.id < ^uuid_at(before_ms)), else: q
+    {n, _} = Repo.delete_all(q)
+    n
+  end
+
+  # the smallest UUIDv7 of a millisecond
+  defp uuid_at(ms) do
+    {:ok, uuid} = Ecto.UUID.load(<<ms::48, 7::4, 0::12, 2::2, 0::62>>)
+    uuid
+  end
+
+  @doc """
+  Forget the room's messages (not state) older than `before_ms`, from the
+  stream (never an extremity): they can be asked of the room's other servers
+  again. How many went.
+  """
+  @spec drop_old_messages(String.t(), integer()) :: non_neg_integer()
+  def drop_old_messages(room_id, before_ms) do
     {n, _} =
-      Repo.delete_all(from e in Event, where: e.room_id == ^room_id and e.kind == "history")
+      Repo.delete_all(
+        from e in Event,
+          where:
+            e.room_id == ^room_id and e.kind == "timeline" and is_nil(e.state_key) and
+              e.id < ^uuid_at(before_ms) and
+              e.event_id not in subquery(
+                from x in Extremity, where: x.room_id == ^room_id, select: x.event_id
+              )
+      )
 
     n
   end
 
-  @doc "History events of the room before `depth`, newest first."
-  @spec history_before(String.t(), integer(), pos_integer()) :: [pdu()]
+  @doc "Every room's ID."
+  @spec room_ids() :: [String.t()]
+  def room_ids, do: Repo.all(from r in Room, select: r.room_id)
+
+  @doc "Rooms that have events fetched from other servers."
+  @spec rooms_with_history() :: [String.t()]
+  def rooms_with_history,
+    do: Repo.all(from e in Event, where: e.kind == "history", distinct: true, select: e.room_id)
+
+  @doc """
+  History events (fetched from other servers, outside the stream) of the room
+  before `depth`, deepest first.
+  """
+  @spec history_before(String.t(), integer(), pos_integer()) :: [%Event{}]
   def history_before(room_id, depth, limit) do
     Repo.all(
       from e in Event,
-        where: e.room_id == ^room_id and e.kind in ["timeline", "history"] and e.depth < ^depth,
+        where: e.room_id == ^room_id and e.kind == "history" and e.depth < ^depth,
         order_by: [desc: e.depth, desc: e.id],
-        limit: ^limit,
-        select: e.pdu
+        limit: ^limit
+    )
+  end
+
+  @doc "The depth of the oldest event in the room's stream, or nil."
+  @spec timeline_min_depth(String.t()) :: integer() | nil
+  def timeline_min_depth(room_id) do
+    Repo.one(
+      from e in Event, where: e.room_id == ^room_id and e.kind == "timeline", select: min(e.depth)
     )
   end
 

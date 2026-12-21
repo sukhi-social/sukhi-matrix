@@ -417,11 +417,11 @@ defmodule SukhiMatrix.Federation.MembershipTest do
   end
 
   describe "history of a room of another server" do
-    test "is fetched when asked for, kept apart from the stream, and let go", %{remote: remote} do
+    setup %{remote: remote} do
       room = remote_room(remote)
       serve(remote, room)
       assert {200, _} = Client.join(@bob, @room)
-      {:ok, join} = {:ok, hd(Store.extremities(@room)).pdu}
+      join = hd(Store.extremities(@room)).pdu
 
       old =
         FakeServer.event(remote, @version, %{
@@ -435,21 +435,109 @@ defmodule SukhiMatrix.Federation.MembershipTest do
           "auth_events" => [room.create["event_id"], room.pl["event_id"], room.carol["event_id"]]
         })
 
+      {:ok, room: room, join: join, old: old}
+    end
+
+    test "/messages goes on below the stream, asking other servers, and the token says where", %{
+      remote: remote,
+      join: join,
+      old: old
+    } do
       FakeServer.set_handler(remote, fn %{uri: "/_matrix/federation/v1/backfill/" <> _ = uri} ->
         assert uri =~ "v=#{URI.encode_www_form(join["event_id"])}"
         {200, %{"origin" => "remote.test", "pdus" => [Server.wire(old)]}}
       end)
 
-      assert {:ok, 1} = SukhiMatrix.Federation.Backfill.run("sukhi.social", @room, 10)
+      # the stream ends at our join, which is not the room's first event
+      assert {200, %{"chunk" => [_], "end" => "d5"}} = Client.messages(@bob, @room, %{})
+
+      assert {200, %{"chunk" => [event], "start" => "d5", "end" => "d4"}} =
+               Client.messages(@bob, @room, %{"from" => "d5"})
+
+      assert event["event_id"] == old["event_id"]
+      assert event["content"]["body"] == "long ago"
       assert Store.event(old["event_id"]).kind == "history"
-      assert [%{"event_id" => id}] = Store.history_before(@room, join["depth"], 10)
-      assert id == old["event_id"]
 
-      # not part of what the user's client reads
-      {200, %{"chunk" => chunk}} = Client.messages(@bob, @room, %{})
-      refute old["event_id"] in Enum.map(chunk, & &1["event_id"])
+      # nothing is older: the end is not offered
+      FakeServer.set_handler(remote, fn _ -> {200, %{"pdus" => []}} end)
 
-      assert SukhiMatrix.Federation.Backfill.drop(@room) == 1
+      assert {200, %{"chunk" => [], "start" => "d4"} = page} =
+               Client.messages(@bob, @room, %{"from" => "d4"})
+
+      refute Map.has_key?(page, "end")
+
+      # not forwards, not a malformed token
+      assert {400, _} = Client.messages(@bob, @room, %{"from" => "d5", "dir" => "f"})
+      assert {400, _} = Client.messages(@bob, @room, %{"from" => "d0"})
+    end
+
+    test "a room that does not show its past to those who join later gives none", %{
+      remote: remote,
+      room: room
+    } do
+      hidden =
+        FakeServer.event(remote, @version, %{
+          "type" => "m.room.history_visibility",
+          "state_key" => "",
+          "sender" => @carol,
+          "room_id" => @room,
+          "content" => %{"history_visibility" => "joined"},
+          "origin_server_ts" => 1,
+          "depth" => 3,
+          "prev_events" => [room.pl["event_id"]],
+          "auth_events" => [room.create["event_id"], room.pl["event_id"], room.carol["event_id"]]
+        })
+
+      Store.accept(@room, hidden,
+        state: Map.put(Store.state(@room), {"m.room.history_visibility", ""}, hidden)
+      )
+
+      SukhiMatrix.Room.forget(@room)
+
+      FakeServer.set_handler(remote, fn _ -> flunk("nothing is asked") end)
+      assert {200, %{"chunk" => []}} = Client.messages(@bob, @room, %{"from" => "d5"})
+    end
+
+    test "history is let go after its days, and the stream's old messages only when asked to", %{
+      join: join,
+      old: old
+    } do
+      Store.put_history(@room, [old])
+      # the history is as old as its record: a day ago
+      day = 24 * 60 * 60 * 1000
+      now = System.system_time(:millisecond)
+
+      assert Store.drop_history(@room, now - 3 * day) == 0
+      assert Store.drop_history(@room, now + day) == 1
+
+      # a message in the stream, old by the clock, an extremity and state are kept
+      {200, %{"event_id" => said}} =
+        Client.send_event(@bob, @room, "m.room.message", "t1", %{
+          "msgtype" => "m.text",
+          "body" => "x"
+        })
+
+      {200, _} =
+        Client.send_event(@bob, @room, "m.room.message", "t2", %{
+          "msgtype" => "m.text",
+          "body" => "y"
+        })
+
+      assert Store.drop_old_messages(@room, now + day) == 1
+      assert Store.event(said) == nil
+      assert Store.event(join["event_id"]) != nil
+      assert [_] = Store.extremities(@room)
+    end
+
+    test "the hourly job follows the configuration", %{old: old} do
+      Store.put_history(@room, [old])
+      assert :ok = perform_job(SukhiMatrix.Federation.Trim, %{})
+      # fetched just now: not yet
+      assert Store.event(old["event_id"]) != nil
+
+      Application.put_env(:sukhi_matrix, :trim, history_days: -1)
+      on_exit(fn -> Application.delete_env(:sukhi_matrix, :trim) end)
+      assert :ok = perform_job(SukhiMatrix.Federation.Trim, %{})
       assert Store.event(old["event_id"]) == nil
     end
   end
