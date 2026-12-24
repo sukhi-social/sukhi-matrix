@@ -14,7 +14,8 @@ defmodule SukhiMatrix.AccountManagement do
   of its own.
 
     * Replacing cross-signing keys: the user approves it in settings, and
-      the approval is good for one replacement, for 10 minutes.
+      the approval is good for one replacement, for 10 minutes. sukhi says
+      so to `SukhiMatrix.Internal.approve_reset/2`.
     * Signing a device out: the user does it in settings themselves; a
       client that asks is sent there.
 
@@ -47,7 +48,7 @@ defmodule SukhiMatrix.AccountManagement do
 
   @doc "The account page (`account_management_uri`)."
   @spec page() :: String.t()
-  def page, do: SukhiMatrix.client_base_url() <> "/settings/matrix"
+  def page, do: SukhiMatrix.Auth.Issuer.origin() <> "/settings/matrix"
 
   @doc "The account page, opened at `action` (with `device_id` where it names one)."
   @spec page(String.t(), map()) :: String.t()

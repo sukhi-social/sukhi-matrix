@@ -3,8 +3,8 @@
 defmodule SukhiMatrix.Auth.Issuer do
   @moduledoc """
   The one door to sukhi: its metadata document and token introspection
-  (RFC 7662) as the authorization server, and the public profiles of its
-  accounts. What sukhi has to serve is written in docs/SUKHI_OIDC.md.
+  (RFC 7662) as the authorization server, and its accounts' public profiles
+  and Matrix devices. What sukhi has to serve is written in docs/SUKHI_OIDC.md.
   """
 
   @cache {__MODULE__, :metadata}
@@ -98,18 +98,51 @@ defmodule SukhiMatrix.Auth.Issuer do
 
   @doc "A local account's `display_name` and `avatar_url`."
   @spec profile(String.t()) :: {:ok, map()} | {:error, :not_found | term()}
-  def profile(username) when username in ["", ".", ".."], do: {:error, :not_found}
-
   def profile(username) do
-    url = origin() <> "/oauth/resource/users/" <> URI.encode(username, &URI.char_unreserved?/1)
-    auth = {:basic, config(:client_id) <> ":" <> config(:client_secret)}
-
-    case request(method: :get, url: url, auth: auth) do
+    case resource(username, "") do
       {:ok, %{status: 200, body: %{"username" => ^username} = body}} -> {:ok, body}
       {:ok, %{status: 404}} -> {:error, :not_found}
       {:ok, %{status: status}} -> {:error, {:profile_status, status}}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @doc """
+  The Matrix devices a local account is signed in on, as `/devices` shows
+  them: `device_id`, and, where sukhi knows them, `display_name` (the app's
+  name) and `last_seen_ts` (ms).
+  """
+  @spec devices(String.t()) :: {:ok, [map()]} | {:error, :not_found | term()}
+  def devices(username) do
+    case resource(username, "/devices") do
+      {:ok, %{status: 200, body: %{"username" => ^username, "devices" => devices}}}
+      when is_list(devices) ->
+        {:ok, for(%{"device_id" => id} = d when is_binary(id) <- devices, do: device(d))}
+
+      {:ok, %{status: 404}} ->
+        {:error, :not_found}
+
+      {:ok, %{status: status}} ->
+        {:error, {:devices_status, status}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp device(device) do
+    device
+    |> Map.take(["device_id", "display_name", "last_seen_ts"])
+    |> Map.reject(fn {_, v} -> v == nil end)
+  end
+
+  # What sukhi keeps about one of its accounts, for this client alone.
+  defp resource(username, _part) when username in ["", ".", ".."], do: {:error, :not_found}
+
+  defp resource(username, part) do
+    name = URI.encode(username, &URI.char_unreserved?/1)
+    auth = {:basic, config(:client_id) <> ":" <> config(:client_secret)}
+    request(method: :get, url: origin() <> "/oauth/resource/users/" <> name <> part, auth: auth)
   end
 
   @doc """
@@ -128,7 +161,9 @@ defmodule SukhiMatrix.Auth.Issuer do
     end
   end
 
-  defp origin, do: String.trim_trailing(config(:issuer), "/")
+  @doc "sukhi's address (`SUKHI_ISSUER`), with no slash at the end."
+  @spec origin() :: String.t()
+  def origin, do: String.trim_trailing(config(:issuer), "/")
 
   # Only a document that names the issuer we were told, and keeps the token
   # and our secret on that issuer's origin, is believed.

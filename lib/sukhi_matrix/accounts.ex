@@ -30,6 +30,11 @@ defmodule SukhiMatrix.Accounts do
     end
   end
 
+  @doc "The `sub` of the sukhi account that holds this localpart, or nil."
+  @spec holder(String.t()) :: String.t() | nil
+  def holder(localpart),
+    do: Repo.one(from a in Account, where: a.localpart == ^localpart, select: a.sub)
+
   @doc "Does a sukhi account hold this localpart?"
   @spec localpart_taken?(String.t()) :: boolean()
   def localpart_taken?(localpart),
