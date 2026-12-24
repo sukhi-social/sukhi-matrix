@@ -16,7 +16,8 @@ defmodule SukhiMatrix.Plug do
   versions, sign-in by OAuth (`auth_metadata`, which is sukhi's), whoami,
   capabilities, filters, rooms and `/sync`; account data and push rules
   (`SukhiMatrix.Client.AccountData`), encryption keys and to-device messages
-  (`SukhiMatrix.Client.Keys`), typing, receipts and the read marker
+  (`SukhiMatrix.Client.Keys`), the user's own devices
+  (`SukhiMatrix.Client.Devices`), typing, receipts and the read marker
   (`SukhiMatrix.Client.Ephemeral`), room aliases and the room directory
   (`SukhiMatrix.Client.Directory`) and files (`SukhiMatrix.Client.Media`).
   Each of these but `versions`,
@@ -30,12 +31,14 @@ defmodule SukhiMatrix.Plug do
   `user/keys/query`, `user/keys/claim`,
   `query/directory`, `query/profile`.
 
-  Profiles are sukhi's (`SukhiMatrix.Client.Profile`). Devices are not served yet (docs/MIGRATION.md).
+  Profiles are sukhi's (`SukhiMatrix.Client.Profile`).
 
-  And one for sukhi itself, which proves it is sukhi with the same client ID
-  and secret this server shows it (`SukhiMatrix.Auth.sukhi?/1`):
-  `DELETE /_sukhi/v1/users/{localpart}/devices/{deviceId}`, a device was
-  signed out.
+  And three for sukhi itself, which proves it is sukhi with the same client ID
+  and secret this server shows it (`SukhiMatrix.Auth.sukhi?/1`), served by
+  `SukhiMatrix.Internal`: `GET /_sukhi/v1/users/{localpart}`, what its settings
+  page shows of the user; `POST .../cross_signing_reset`, the user said yes to
+  new cross-signing keys; `DELETE .../devices/{deviceId}`, a device was signed
+  out.
 
   Every other path gets what the spec gives for an endpoint a server does not
   implement: 404 `M_UNRECOGNIZED`; a known path with the wrong method gets
@@ -47,10 +50,10 @@ defmodule SukhiMatrix.Plug do
 
   import Plug.Conn
 
-  alias SukhiMatrix.{Auth, Client, ServerKeys}
+  alias SukhiMatrix.{Auth, Client, Internal, ServerKeys}
   alias SukhiMatrix.Federation
   alias SukhiMatrix.Federation.Server
-  alias SukhiMatrix.Client.{AccountData, Directory, Ephemeral, Keys, Media, Profile}
+  alias SukhiMatrix.Client.{AccountData, Devices, Directory, Ephemeral, Keys, Media, Profile}
 
   @unrecognized JSON.encode!(%{"errcode" => "M_UNRECOGNIZED", "error" => "Unrecognized request"})
 
@@ -123,8 +126,15 @@ defmodule SukhiMatrix.Plug do
   defp route(["_matrix", "client" | rest]), do: client(rest)
   defp route(["_matrix", "media", "v3", "upload"]), do: {:user, %{"POST" => &Media.upload/2}}
 
+  defp route(["_sukhi", "v1", "users", localpart]) do
+    {:sukhi, %{"GET" => fn conn, _ -> Internal.account(localpart, query(conn)["sub"]) end}}
+  end
+
+  defp route(["_sukhi", "v1", "users", localpart, "cross_signing_reset"]),
+    do: {:sukhi, %{"POST" => fn conn, _ -> Internal.approve_reset(localpart, body(conn)) end}}
+
   defp route(["_sukhi", "v1", "users", localpart, "devices", device_id]),
-    do: {:sukhi, %{"DELETE" => fn _, _ -> device_gone(localpart, device_id) end}}
+    do: {:sukhi, %{"DELETE" => fn _, _ -> Internal.device_gone(localpart, device_id) end}}
 
   defp route(_), do: nil
 
@@ -306,6 +316,20 @@ defmodule SukhiMatrix.Plug do
      }}
   end
 
+  defp user(["devices"]), do: {:user, %{"GET" => fn _, who -> Devices.list(who) end}}
+
+  defp user(["devices", device_id]) do
+    {:user,
+     %{
+       "GET" => fn _, who -> Devices.get(who, device_id) end,
+       "PUT" => fn conn, who -> Devices.put(who, device_id, body(conn)) end,
+       "DELETE" => fn _, who -> Devices.delete(who, device_id) end
+     }}
+  end
+
+  defp user(["delete_devices"]),
+    do: {:user, %{"POST" => fn conn, who -> Devices.delete_many(who, body(conn)) end}}
+
   defp user(["keys", "upload"]),
     do: {:user, %{"POST" => fn conn, who -> Keys.upload(who, body(conn)) end}}
 
@@ -465,19 +489,6 @@ defmodule SukhiMatrix.Plug do
       authorization: List.first(get_req_header(conn, "authorization")),
       body: body
     }
-  end
-
-  # A device this server never saw is gone already.
-  defp device_gone(localpart, device_id) do
-    case SukhiMatrix.user_id(localpart) do
-      nil ->
-        {404, %{"errcode" => "M_NOT_FOUND", "error" => "No such user here"}}
-
-      user_id ->
-        :ok = Keys.device_gone(user_id, device_id)
-        :ok = Auth.Issuer.forget_tokens()
-        {200, %{}}
-    end
   end
 
   defp keys(_conn, _), do: {200, ServerKeys.document()}

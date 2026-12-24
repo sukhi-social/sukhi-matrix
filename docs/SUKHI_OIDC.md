@@ -21,19 +21,28 @@ profile here, and nothing else changes.
 Not there yet: ID tokens, JWKS, `userinfo` (full OpenID Connect).
 sukhi-matrix does not use them.
 
-Later (client API): sukhi-matrix lists and signs out a user's devices, which
-are sukhi tokens, so sukhi needs an API for that.
+For `/devices`: `GET <issuer>oauth/resource/users/{username}/devices`, for the
+same client, the Matrix devices the account is signed in on:
+`{"username", "devices": [{"device_id", "display_name", "last_seen_ts"}]}`
+(`display_name` is the app's name, `last_seen_ts` in ms; either may be missing),
+or 404 for no such account.
 
-## What sukhi tells sukhi-matrix
+## What sukhi asks of sukhi-matrix
 
-When a Matrix device is signed out (its tokens revoked), sukhi calls, after
-revoking:
+Users look after their Matrix devices and keys on sukhi's settings page, which
+proves that it is them. sukhi then calls sukhi-matrix, with HTTP Basic and the
+same client ID and secret as above: one secret, known to the two servers, proves
+each to the other. `{username}` is the localpart; `sub` is the account's ID, as in
+introspection, and a name held by another account is 404.
 
-    DELETE /_sukhi/v1/users/{username}/devices/{device_id}
+| Call | When | Answer |
+|---|---|---|
+| `GET /_sukhi/v1/users/{username}?sub=` | the page is shown | `{"user_id", "device_names": {device_id: name}, "reset_until": ms or null}` |
+| `POST /_sukhi/v1/users/{username}/cross_signing_reset`, `{"sub"}` | the user approved new cross-signing keys | `{"reset_until": ms}`. Good for one replacement, 10 minutes |
+| `DELETE /_sukhi/v1/users/{username}/devices/{device_id}` | a device was signed out (its tokens revoked), after revoking | `{}`. The device's keys, name and waiting messages go, and others stop encrypting to it. Calling it twice is fine |
 
-with HTTP Basic, the same client ID and secret. sukhi-matrix then drops the
-device's keys and waiting messages, and others stop encrypting to it.
-Calling it twice is fine. **sukhi does not call it yet.**
+These paths are for sukhi alone. The proxy need not pass `/_sukhi/` from outside;
+sukhi can reach this server's port directly.
 
 ## sukhi-matrix settings
 
