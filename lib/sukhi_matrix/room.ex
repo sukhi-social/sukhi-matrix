@@ -341,7 +341,8 @@ defmodule SukhiMatrix.Room do
              also:
                SukhiMatrix.Federation.Outbox.plan(st.room_id, pdu, state, []) ++
                  SukhiMatrix.AppService.Outbox.plan(st.room_id, pdu, state) ++
-                 SukhiMatrix.Topics.plan(st.room_id, pdu)
+                 SukhiMatrix.Topics.plan(st.room_id, pdu) ++
+                 SukhiMatrix.Notifications.plan(st.room_id, st.version, pdu, state)
            ) do
       st = redact(%{st | extremities: [pdu], state: state, group: group}, pdu)
       Wake.ring(listeners(st.state, pdu))

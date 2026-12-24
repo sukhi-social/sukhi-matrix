@@ -341,7 +341,8 @@ defmodule SukhiMatrix.Federation.Receive do
              also:
                relay(st, pdu, current) ++
                  AppService.Outbox.plan(st.room_id, pdu, current) ++
-                 SukhiMatrix.Topics.plan(st.room_id, pdu)
+                 SukhiMatrix.Topics.plan(st.room_id, pdu) ++
+                 SukhiMatrix.Notifications.plan(st.room_id, st.version, pdu, current)
            ) do
       st = Room.redact(%{st | extremities: extremities, state: current, group: nil}, pdu)
       st = if length(extremities) == 1, do: %{st | group: group}, else: st

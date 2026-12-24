@@ -35,7 +35,6 @@ defmodule SukhiMatrix.Relations do
   alias SukhiMatrix.Schema.Event
 
   @max_refs 100
-  @max_rows 5_000
 
   @relates "(?->'content'->'m.relates_to'->>'event_id')"
   @rel_type "(?->'content'->'m.relates_to'->>'rel_type')"
@@ -190,44 +189,5 @@ defmodule SukhiMatrix.Relations do
         relations -> put_in(event, ["unsigned", "m.relations"], relations)
       end
     end
-  end
-
-  @doc """
-  The per-thread counts `/sync` gives when the filter has
-  `unread_thread_notifications`: `%{thread_root => %{"notification_count" => n,
-  "highlight_count" => 0}}` for the threads with something unread. A thread
-  message counts when another user sent it, the reader may see it, and it is
-  after what they have read of that thread (their `m.read` / `m.read.private`
-  receipt for the thread, or an unthreaded one for the room: the later).
-
-  Every message of another user counts as a notification: push rules do not
-  decide (the rooms' own `unread_notifications` are not given at all yet), and
-  there are no highlights.
-  """
-  @spec thread_notifications(String.t(), String.t()) :: %{String.t() => map()}
-  def thread_notifications(room_id, user_id) do
-    positions = SukhiMatrix.Store.Receipts.positions(room_id, user_id)
-    unthreaded = positions[""]
-
-    q =
-      from e in Event,
-        where:
-          e.room_id == ^room_id and e.kind == "timeline" and e.sender != ^user_id and
-            fragment(@rel_type, e.pdu) == "m.thread",
-        order_by: [asc: e.id],
-        limit: @max_rows,
-        select: %{id: e.id, parent: fragment(@relates, e.pdu)}
-
-    q = if unthreaded, do: where(q, [e], e.id > ^unthreaded), else: q
-
-    Repo.all(q)
-    |> History.visible(room_id, user_id)
-    |> Enum.group_by(& &1.parent)
-    |> Enum.flat_map(fn {root, rows} ->
-      read = SukhiMatrix.Store.Receipts.position(positions, root)
-      n = Enum.count(rows, &(read == nil or &1.id > read))
-      if n > 0, do: [{root, %{"notification_count" => n, "highlight_count" => 0}}], else: []
-    end)
-    |> Map.new()
   end
 end

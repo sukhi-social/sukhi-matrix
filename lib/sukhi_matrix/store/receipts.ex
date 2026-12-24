@@ -7,12 +7,13 @@ defmodule SukhiMatrix.Store.Receipts do
 
   A receipt only moves forward: one for an event the room stored before the
   one already kept is not kept. Two at once on the same receipt: the later
-  write stands.
+  write stands. What it reads is no longer unread, in the same write
+  (`SukhiMatrix.Notifications`).
   """
 
   import Ecto.Query
 
-  alias SukhiMatrix.Repo
+  alias SukhiMatrix.{Notifications, Repo}
   alias SukhiMatrix.Schema.Receipt
 
   @doc """
@@ -90,11 +91,11 @@ defmodule SukhiMatrix.Store.Receipts do
           }
 
           {:ok, _} = Repo.insert(Receipt.changeset(%Receipt{}, attrs))
-          :ok
+          Notifications.read(user_id, room_id, thread_id, event_at)
 
         row ->
           {:ok, _} = Repo.update(Receipt.read_changeset(row, event_id, event_at, ts, stream))
-          :ok
+          Notifications.read(user_id, room_id, thread_id, event_at)
       end
     end)
   end

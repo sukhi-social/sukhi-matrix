@@ -179,6 +179,43 @@ defmodule SukhiMatrix.Room.Events do
     RoomVersion.Authorization.has_power?(module, user, type, true, state)
   end
 
+  @doc """
+  May `user` notify everyone in the room by `key` (`notifications` in the
+  power levels; 50 unless they say)? For the push rules
+  (`sender_notification_permission`).
+  """
+  @spec may_notify?(String.t(), String.t(), String.t(), state()) :: boolean()
+  def may_notify?(version, user, key, state) do
+    create = state[{"m.room.create", ""}] || %{}
+    levels = content(state[{"m.room.power_levels", ""}])
+    needed = level(content_map(levels["notifications"])[key], 50)
+    has = level(content_map(levels["users"])[user], level(levels["users_default"], 0))
+
+    cond do
+      creators_above?(version) and user in creators(create) -> true
+      levels == %{} -> user in creators(create) and needed <= 100
+      true -> has >= needed
+    end
+  end
+
+  # from room version 12 the creators are above any level
+  defp creators_above?(version) do
+    case Integer.parse(version) do
+      {n, ""} -> n >= 12
+      _ -> false
+    end
+  end
+
+  defp creators(create),
+    do: [create["sender"] | List.wrap(content(create)["additional_creators"])]
+
+  defp content(event), do: content_map(is_map(event) && event["content"])
+  defp content_map(%{} = map), do: map
+  defp content_map(_), do: %{}
+
+  defp level(n, _default) when is_integer(n), do: n
+  defp level(_, default), do: default
+
   @doc "What is kept of `pdu` once `redaction` took it out, under the room's version."
   @spec redacted(String.t(), Pdu.event(), Pdu.event()) :: Pdu.event()
   def redacted(version, pdu, redaction) do

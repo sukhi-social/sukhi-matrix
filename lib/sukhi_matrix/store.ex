@@ -270,11 +270,12 @@ defmodule SukhiMatrix.Store do
         {:error, :not_found}
 
       event ->
-        # the topic index follows in the same write
+        # the topic index and the unread counts follow in the same write
         Repo.locked(fn ->
           touched = SukhiMatrix.Topics.redacted(Repo, event)
           {:ok, _} = Repo.update(Event.redact_changeset(event, redacted_pdu))
           SukhiMatrix.Topics.refresh(Repo, touched)
+          SukhiMatrix.Notifications.redacted(event_id)
         end)
 
         :ok
@@ -522,6 +523,7 @@ defmodule SukhiMatrix.Store do
               )
       )
 
+    :ok = SukhiMatrix.Notifications.dropped(room_id, uuid_at(before_ms))
     n
   end
 
@@ -629,6 +631,22 @@ defmodule SukhiMatrix.Store do
   """
   @spec account_data(String.t()) :: [%AccountData{}]
   def account_data(user_id), do: Repo.all(from a in AccountData, where: a.user_id == ^user_id)
+
+  @doc """
+  The account data of this type (the account's, not a room's) each of these
+  users keeps: `%{user_id => content}`.
+  """
+  @spec account_data_of([String.t()], String.t()) :: %{String.t() => map()}
+  def account_data_of([], _type), do: %{}
+
+  def account_data_of(user_ids, type) do
+    Repo.all(
+      from a in AccountData,
+        where: a.user_id in ^user_ids and a.room_id == "" and a.data_type == ^type,
+        select: {a.user_id, a.content}
+    )
+    |> Map.new()
+  end
 
   @doc """
   Keep `content` as the user's account data of this type, in place of what

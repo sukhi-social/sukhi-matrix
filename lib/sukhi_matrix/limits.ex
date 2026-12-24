@@ -26,7 +26,9 @@ defmodule SukhiMatrix.Limits do
     # a device's keys, or a cross-signing key
     key_bytes: 65_536,
     # a filter a client posts
-    filter_bytes: 16_384
+    filter_bytes: 16_384,
+    # unread notifications kept for a user in a room; past it the oldest go
+    notifications_per_room: 1_000
   }
 
   @spec get(atom()) :: pos_integer()

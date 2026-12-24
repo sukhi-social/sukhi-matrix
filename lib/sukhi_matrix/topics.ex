@@ -25,8 +25,6 @@ defmodule SukhiMatrix.Topics do
   alias SukhiMatrix.Repo
   alias SukhiMatrix.Schema.Event
 
-  require Logger
-
   @max_title 255
 
   defmodule Row do
@@ -273,22 +271,8 @@ defmodule SukhiMatrix.Topics do
     )
   end
 
-  # An index that fails does not fail the event: its statements run behind a
-  # savepoint, and what went wrong is logged without the event.
-  defp guarded(repo, room_id, fun) do
-    repo.query!("SAVEPOINT topics")
-
-    try do
-      result = fun.()
-      repo.query!("RELEASE SAVEPOINT topics")
-      result
-    rescue
-      e ->
-        repo.query!("ROLLBACK TO SAVEPOINT topics")
-        Logger.error("topic index not updated in #{room_id}: #{inspect(e.__struct__)}")
-        nil
-    end
-  end
+  # An index that fails does not fail the event.
+  defp guarded(repo, room_id, fun), do: Repo.guarded(repo, "topic index of #{room_id}", fun)
 
   # ── making it again ─────────────────────────────────────────────────────
 

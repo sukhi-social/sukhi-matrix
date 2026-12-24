@@ -15,6 +15,9 @@ defmodule SukhiMatrix.Federation.Trim do
 
   Only whole rooms of other servers are touched: a room where every joined
   user is ours keeps everything.
+
+  And, for every room, no more unread notifications than are worth counting
+  (`SukhiMatrix.Notifications.trim/0`).
   """
   use Oban.Worker, queue: :federation, max_attempts: 3
 
@@ -39,7 +42,7 @@ defmodule SukhiMatrix.Federation.Trim do
           do: Store.drop_old_messages(room_id, now - messages * @day)
     end
 
-    :ok
+    SukhiMatrix.Notifications.trim()
   end
 
   # some joined user is of another server
