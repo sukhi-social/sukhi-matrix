@@ -34,11 +34,11 @@ defmodule SukhiMatrix.Repo do
 
   @doc """
   Run `fun`, which keeps an index of events, inside a write that must not fail
-  with it: behind a savepoint, and what went wrong is logged (`what` it was,
-  and the kind of error, not the event). nil then.
+  with it: behind a savepoint, and what went wrong is logged (`what` was not
+  updated, in which room, and the kind of error, not the event). nil then.
   """
-  @spec guarded(module(), String.t(), (-> result)) :: result | nil when result: term()
-  def guarded(repo, what, fun) do
+  @spec guarded(module(), String.t(), String.t(), (-> result)) :: result | nil when result: term()
+  def guarded(repo, what, room_id, fun) do
     repo.query!("SAVEPOINT event_index")
 
     try do
@@ -48,7 +48,7 @@ defmodule SukhiMatrix.Repo do
     rescue
       e ->
         repo.query!("ROLLBACK TO SAVEPOINT event_index")
-        Logger.error("#{what} not updated: #{inspect(e.__struct__)}")
+        Logger.error("#{what} not updated in #{room_id}: #{inspect(e.__struct__)}")
         nil
     end
   end

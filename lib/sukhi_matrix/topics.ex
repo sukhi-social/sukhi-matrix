@@ -272,7 +272,7 @@ defmodule SukhiMatrix.Topics do
   end
 
   # An index that fails does not fail the event.
-  defp guarded(repo, room_id, fun), do: Repo.guarded(repo, "topic index of #{room_id}", fun)
+  defp guarded(repo, room_id, fun), do: Repo.guarded(repo, "topic index", room_id, fun)
 
   # ── making it again ─────────────────────────────────────────────────────
 

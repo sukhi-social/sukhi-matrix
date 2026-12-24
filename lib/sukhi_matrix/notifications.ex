@@ -72,7 +72,7 @@ defmodule SukhiMatrix.Notifications do
 
     [
       fn repo ->
-        Repo.guarded(repo, "notifications of #{room_id}", fn ->
+        Repo.guarded(repo, "notifications", room_id, fn ->
           seen_by_sender(repo, room_id, pdu, thread)
           gone(repo, room_id, pdu)
           insert(repo, room_id, pdu, thread, notified)

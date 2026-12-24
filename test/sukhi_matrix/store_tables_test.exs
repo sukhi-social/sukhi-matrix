@@ -41,9 +41,11 @@ defmodule SukhiMatrix.StoreTablesTest do
   end
 
   test "a receipt only moves forward" do
-    assert Receipts.put(@room, @alice, "m.read", "", "$2", "2", 1) == :ok
-    assert Receipts.put(@room, @alice, "m.read", "", "$1", "1", 2) == :old
-    assert Receipts.put(@room, @alice, "m.read", "", "$3", "3", 3) == :ok
+    [one, two, three] = for _ <- 1..3, do: Ecto.UUID.generate(version: 7, precision: :monotonic)
+
+    assert Receipts.put(@room, @alice, "m.read", "", "$2", two, 1) == :ok
+    assert Receipts.put(@room, @alice, "m.read", "", "$1", one, 2) == :old
+    assert Receipts.put(@room, @alice, "m.read", "", "$3", three, 3) == :ok
     assert [%{event_id: "$3"}] = Receipts.receipts([@room], nil)
   end
 
