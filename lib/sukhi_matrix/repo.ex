@@ -3,6 +3,8 @@
 defmodule SukhiMatrix.Repo do
   use Ecto.Repo, otp_app: :sukhi_matrix, adapter: Ecto.Adapters.Postgres
 
+  require Logger
+
   # "smx" + "stream": any fixed number that nothing else in this database uses.
   @stream_lock 0x736D78_73747265
 
@@ -29,6 +31,27 @@ defmodule SukhiMatrix.Repo do
   def horizon, do: locked(fn -> Ecto.UUID.generate(version: 7, precision: :monotonic) end)
 
   defp take_stream_lock(repo), do: repo.query!("SELECT pg_advisory_xact_lock($1)", [@stream_lock])
+
+  @doc """
+  Run `fun`, which keeps an index of events, inside a write that must not fail
+  with it: behind a savepoint, and what went wrong is logged (`what` was not
+  updated, in which room, and the kind of error, not the event). nil then.
+  """
+  @spec guarded(module(), String.t(), String.t(), (-> result)) :: result | nil when result: term()
+  def guarded(repo, what, room_id, fun) do
+    repo.query!("SAVEPOINT event_index")
+
+    try do
+      result = fun.()
+      repo.query!("RELEASE SAVEPOINT event_index")
+      result
+    rescue
+      e ->
+        repo.query!("ROLLBACK TO SAVEPOINT event_index")
+        Logger.error("#{what} not updated in #{room_id}: #{inspect(e.__struct__)}")
+        nil
+    end
+  end
 
   @typedoc "One changeset to insert or update, under a name unique in its batch."
   @type step ::

@@ -139,13 +139,12 @@ Done:
 - `GET /_matrix/client/v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`: `dir` (default `b`), `from`, `to`, `limit` (50, at most 100), `recurse` (three levels, `recursion_depth: 3` when asked). `next_batch` while there is more, `prev_batch` when `from` was given. Tokens are stream places (UUIDs, as `/sync` and `/messages` give), not the `d<depth>` ones of old history (400). 403 for a room one is not joined to, 404 for a parent that is not there or not visible.
 - `GET /_matrix/client/v1/rooms/{roomId}/threads` (`include=all|participated`, `from`, `limit`): the roots, the thread written in most recently first; each has its `m.thread` bundled. Pages skip what the reader may not see.
 - **Receipts** already took `thread_id` (`main`, a thread root's event ID, or none for unthreaded) and stored them apart; it is checked that the root is in the room. A thread's read position is the later of its own receipt and an unthreaded one (an unthreaded receipt covers every thread); `m.read.private` counts for the reader (and is shown to no one else). The topic's `unread` now uses this too.
-- **`/sync` `unread_thread_notifications`**: when a room filter (`room.timeline`, `state`, `ephemeral` or `account_data`) has `unread_thread_notifications: true`, each joined room has `unread_thread_notifications` by thread root with `notification_count` and `highlight_count`; threads with none are left out, and so is the object. The filter can be inline JSON in `?filter=` or a posted one: `POST /user/{userId}/filter` now keeps the filter (`matrix_filters`, at most 100 a user, 16 KB each; the same filter gives the same ID) and `GET` returns it. No other part of a filter is applied.
+- **`/sync` `unread_thread_notifications`**: when a room filter (`room.timeline`, `state`, `ephemeral` or `account_data`) has `unread_thread_notifications: true`, each joined room has `unread_thread_notifications` by thread root with `notification_count` and `highlight_count` (see "Unread counts"), and its `unread_notifications` are the main timeline's; threads with none are left out, and so is the object. The filter can be inline JSON in `?filter=` or a posted one: `POST /user/{userId}/filter` now keeps the filter (`matrix_filters`, at most 100 a user, 16 KB each; the same filter gives the same ID) and `GET` returns it. No other part of a filter is applied.
 - The index of events by the event they relate to (`m.relates_to.event_id`, any type) is in migration `20261224000001`.
 
 Differences from the spec, and not done:
 | Part | Note |
 |---|---|
-| `notification_count` is not by push rules | every message of another user in the thread after the reader's read position counts; `highlight_count` is always 0. The rooms' own `unread_notifications` are still empty (push rules are not evaluated anywhere yet), so with the filter on they are not "main timeline only" either |
 | `/event/{eventId}`, `/context/{eventId}`, `POST /search` | not served, so no aggregation there |
 | bundling only on `/messages`, `/sync` timelines, `/relations`, `/threads` | `/sync`'s `limited: false` timelines are bundled too (more than the spec asks) |
 | ignored users | there is no ignore list, so none is left out |
@@ -154,6 +153,22 @@ Differences from the spec, and not done:
 | `from` / `to` tokens of `/relations` are stream places, not topological | the room's stream order is the order here as in `/messages` |
 | `m.replace` for an encrypted original | accepted without looking at `m.new_content` (it is inside the ciphertext) |
 | `/threads` for a root sent by an ignored user | n/a |
+
+## Unread counts
+Code: `lib/sukhi_matrix/notifications.ex` (the rows and the counting), `push_rules/match.ex` (what the rules say of an event). `unread_notifications` of each joined room in `/sync`, and `unread_thread_notifications` (above).
+
+- An event that enters a room's stream (ours or another server's) is put to the push rules of every local user joined to the room but its sender. A yes is a row in `matrix_notifications` (migration `20261225000001`), in the event's own write; `highlight_count` is of the rows whose rule highlights (a mention). The rules are those of that moment: muting a room later does not take back what is counted.
+- A row goes by a receipt (`m.read` or `m.read.private`; of the room, the main timeline or a thread), by the user's own event in the same thread (the spec: sending is having read), when the event is redacted, and when the user leaves. An index that fails does not fail the event (`Repo.guarded/3`, which the topic index uses too).
+- An event is in a thread as `m.thread`, or by relating to an event that is (three steps at most).
+- All conditions of the spec are known. `contains_display_name`, `contains_user_name` and `roomnotif` are left out for an event with `m.mentions`. For an encrypted event only its type and relation are seen, so a mention inside is not a highlight here: the client corrects it.
+- At most 1000 rows for a user in a room (`Limits`, `notifications_per_room`), trimmed hourly.
+
+| Not done | Note |
+|---|---|
+| what was unread before the migration | not counted: rows begin with the events after it |
+| a push gateway (`/pushers`) | the rules are asked, but nothing is sent to phones |
+| ignored users | there is no ignore list, so their messages count |
+| a topic's `unread` | still every message of others after the receipt, not by push rules |
 
 ## Before virtual servers
 What assumes one server name today:

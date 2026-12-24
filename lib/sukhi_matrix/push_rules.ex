@@ -14,9 +14,10 @@ defmodule SukhiMatrix.PushRules do
   for the user. So a default the spec changes reaches every user, and the
   client never sees this shape: it sees the ruleset.
 
-  The rules are kept and given to clients, which use them to decide what
-  to show; this server does not run them yet (no notification counts, no
-  push gateway).
+  The rules are given to clients, which use them to decide what to show, and
+  this server counts by them what a user has not read
+  (`SukhiMatrix.PushRules.Match`, `SukhiMatrix.Notifications`). There is no
+  push gateway yet.
 
   Every function here is pure: it reads a kept map and gives a new one, or
   an error as `{:error, status, errcode, message}`.

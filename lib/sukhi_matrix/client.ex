@@ -19,7 +19,7 @@ defmodule SukhiMatrix.Client do
   before (`SukhiMatrix.Repo.horizon/0`).
   """
 
-  alias SukhiMatrix.{History, Limits, Repo, Room, Store, Wake}
+  alias SukhiMatrix.{History, Limits, Notifications, Repo, Room, Store, Wake}
   alias SukhiMatrix.Federation.{Backfill, Membership, Query, Self}
   alias SukhiMatrix.Auth
   alias SukhiMatrix.Auth.Issuer
@@ -668,7 +668,9 @@ defmodule SukhiMatrix.Client do
   needs: to-device messages, whose devices changed, and the device's
   one-time keys left (`SukhiMatrix.Client.Keys.for_sync/2`), and each
   joined room's typing and receipts as its `ephemeral` events
-  (`SukhiMatrix.Client.Ephemeral.for_sync/3`). Filters are not applied
+  (`SukhiMatrix.Client.Ephemeral.for_sync/3`). Each joined room that is in the
+  answer has how much of it is unread (`SukhiMatrix.Notifications`), counted up
+  to `next_batch`. Filters are not applied
   yet, nor presence: that part comes back empty.
   """
   @spec sync(Auth.t(), map()) :: reply()
@@ -722,11 +724,13 @@ defmodule SukhiMatrix.Client do
       end
 
     {global, room_data} = AccountData.for_sync(who, nil, next)
-    ephemeral = Ephemeral.for_sync(who, Enum.map(timelines, &elem(&1, 0)), nil, next)
+    room_ids = Enum.map(timelines, &elem(&1, 0))
+    ephemeral = Ephemeral.for_sync(who, room_ids, nil, next)
+    unread = Notifications.counts(who.user_id, room_ids, next)
 
     joined =
       Map.new(timelines, fn {room_id, {limited, timeline}} ->
-        extra = {room_data[room_id] || [], ephemeral[room_id] || []}
+        extra = {room_data[room_id] || [], ephemeral[room_id] || [], unread[room_id] || %{}}
         {room_id, joined_room(who, room_id, timeline, limited, :full, extra, opts)}
       end)
 
@@ -774,11 +778,13 @@ defmodule SukhiMatrix.Client do
           Enum.filter(Map.keys(room_data), &(&1 in joined_ids)) ++ Map.keys(ephemeral)
       )
 
+    unread = Notifications.counts(who.user_id, room_ids, next)
+
     joined =
       for room_id <- room_ids, into: %{} do
         room_events = by_room[room_id] || []
         kind = if room_id in new_rooms, do: :full, else: :none
-        extra = {room_data[room_id] || [], ephemeral[room_id] || []}
+        extra = {room_data[room_id] || [], ephemeral[room_id] || [], unread[room_id] || %{}}
         {room_id, joined_room(who, room_id, room_events, false, kind, extra, opts)}
       end
 
@@ -822,7 +828,8 @@ defmodule SukhiMatrix.Client do
   defp trim(events), do: {false, events}
 
   # `:full`: the state as it stands, less what the timeline itself carries.
-  defp joined_room(who, room_id, timeline, limited, kind, {account_data, ephemeral}, opts) do
+  defp joined_room(who, room_id, timeline, limited, kind, extra, opts) do
+    {account_data, ephemeral, unread} = extra
     in_timeline = MapSet.new(timeline, & &1.event_id)
 
     state =
@@ -851,18 +858,11 @@ defmodule SukhiMatrix.Client do
       "timeline" => timeline_body,
       "state" => %{"events" => state},
       "ephemeral" => %{"events" => ephemeral},
-      "account_data" => %{"events" => account_data},
-      "unread_notifications" => %{}
+      "account_data" => %{"events" => account_data}
     }
 
-    # per-thread counts, if the filter asked (a thread without any is left out)
-    with true <- opts[:thread_counts],
-         counts when counts != %{} <-
-           SukhiMatrix.Relations.thread_notifications(room_id, who.user_id) do
-      Map.put(room, "unread_thread_notifications", counts)
-    else
-      _ -> room
-    end
+    # by thread, if the filter asked
+    Map.merge(room, Notifications.for_sync(unread, opts[:thread_counts]))
   end
 
   # The membership events that changed since `since` (all of them, on a

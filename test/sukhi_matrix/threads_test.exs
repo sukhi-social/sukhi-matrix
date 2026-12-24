@@ -515,8 +515,8 @@ defmodule SukhiMatrix.ThreadsTest do
       two = text(room, @alice_id, "two")
       a1 = reply(room, @bob_id, one)
       reply(room, @bob_id, one)
-      b2 = reply(room, @bob_id, two)
       reply(room, @alice_id, two, "alice's own")
+      b2 = reply(room, @bob_id, two)
 
       filter = JSON.encode!(@filter)
 
